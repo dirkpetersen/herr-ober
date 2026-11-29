@@ -1,0 +1,62 @@
+# Build the HAProxy 3.4 RPM for EL10 (x86_64, aarch64) with deploy/el10-haproxy/build-rpm.sh
+# and attach it to the fixed release $TAG. `ober bootstrap` downloads it from there and checks
+# the SHA-256 pinned in ober/commands/bootstrap.py (EL10_HAPROXY_RPMS). An existing release is
+# never changed: for a new HAProxy version, set a new SRPM_URL and TAG.
+name: HAProxy EL10 RPM
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - deploy/el10-haproxy/**
+      - .github/workflows/haproxy-el10.yml
+
+env:
+  TAG: haproxy-3.4.8-el10
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    container: almalinux:10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          sh deploy/el10-haproxy/build-rpm.sh | tee build.log
+          mkdir out && cp "$(tail -1 build.log)" out/
+          ls -l out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpm-${{ matrix.runner }}
+          path: out/*.rpm
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create the release once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd out
+          sha256sum *.rpm | tee SHA256SUMS
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG exists; not changed. Built checksums:"; cat SHA256SUMS
+            exit 0
+          fi
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --latest=false \
+            --notes "HAProxy 3.4 RPMs for EL10 (RHEL, AlmaLinux, Rocky 10), built from the Fedora source RPM by deploy/el10-haproxy/build-rpm.sh. ober bootstrap installs them and checks the pinned SHA-256." \
+            ./*.rpm SHA256SUMS
