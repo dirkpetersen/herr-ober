@@ -6,6 +6,7 @@ import hashlib
 import os
 import pwd
 import re
+import shutil
 import sys
 import tempfile
 import urllib.request
@@ -85,13 +86,14 @@ EXABGP_SPEC = "exabgp>=4.2,<5"
 # EL10 ships only HAProxy 3.0. The HAProxy EL10 RPM workflow builds 3.4 once into this release;
 # the checksums pin the files. shortcut: one pinned build, for a new HAProxy run that workflow
 # with a new TAG and update these values.
+EL10_HAPROXY_VERSION = "3.4.8"
 EL10_HAPROXY_URL = (
     "https://github.com/dirkpetersen/herr-ober/releases/download/"
-    "haproxy-3.4.8-el10/haproxy-3.4.8-1.el10.{arch}.rpm"
+    f"haproxy-{EL10_HAPROXY_VERSION}-el10/haproxy-{EL10_HAPROXY_VERSION}-1.el10.{{arch}}.rpm"
 )
 EL10_HAPROXY_SHA256 = {
-    "x86_64": "X86SHA",
-    "aarch64": "ARMSHA",
+    "x86_64": "aff1c2e86203ffd926dd74f67a91282a5acd78fa3d0b5894ea57950c17690367",
+    "aarch64": "930150926f71f96d673da30c00770c1145795012637ac780accd8334c4d55433",
 }
 
 # Master-worker mode (-Ws) as in the distro unit: USR2 really reloads, stdout reaches the journal,
@@ -432,16 +434,25 @@ def _install_packages(system: SystemInfo) -> None:
                 "checkpolicy",  # checkmodule builds the herr_ober SELinux module
             ]
         )
+        if haproxy.endswith(".rpm"):
+            shutil.rmtree(Path(haproxy).parent, ignore_errors=True)
+
+
+def el10_needs_haproxy_rpm(system: SystemInfo) -> bool:
+    """EL10 (not Amazon Linux) without HAProxy 3.4+, and a pinned RPM for this arch."""
+    if system.os_family != OSFamily.RHEL or system.os_id == "amzn":
+        return False
+    if not system.os_version.startswith("10") or system.arch not in EL10_HAPROXY_SHA256:
+        return False
+    version = get_haproxy_version()
+    return not version or tuple(int(x) for x in version.split(".")[:2]) < (3, 4)
 
 
 def _el10_haproxy_rpm(system: SystemInfo) -> str | None:
     """Download the pinned HAProxy 3.4 RPM on EL10. Its path, or None for the distro HAProxy."""
-    sha = EL10_HAPROXY_SHA256.get(system.arch)
-    version = get_haproxy_version()
-    if not system.os_version.startswith("10") or not sha:
+    if not el10_needs_haproxy_rpm(system):
         return None
-    if version and tuple(int(x) for x in version.split(".")[:2]) >= (3, 4):
-        return None
+    sha = EL10_HAPROXY_SHA256[system.arch]
     url = EL10_HAPROXY_URL.format(arch=system.arch)
     console.print(f"Downloading HAProxy 3.4 for EL10: {url}")
     try:

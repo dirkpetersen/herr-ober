@@ -110,7 +110,7 @@ def test_run_init_reuses_node_cert_and_runs_steps(tmp_path: Path) -> None:
     steps = [(ip, cmd) for ip, cmd, _ in calls if cmd != ci.PROBE]
     n2 = [cmd for ip, cmd in steps if ip == "10.0.0.12"]
     assert any("install.sh" in c for c in n2)
-    assert "sudo -n ober bootstrap -y" in n2
+    assert "sudo -n ober bootstrap -y /opt/herr-ober" in n2
     assert not any("install.sh" in c for ip, c in steps if ip == "10.0.0.11")
     assert n2[-1] == "sudo -n ober start"
     shared = next(s for ip, c, s in calls if ip == "10.0.0.12" and "ober apply" in c)
@@ -187,3 +187,37 @@ def test_unreachable_backend_is_an_error() -> None:
     with patch.object(ci, "_run_on", return_value=(0, out)):
         lines, errors = ci.check_backends(node, None, [("rgw1:7480", False)])  # type: ignore[arg-type]
     assert not errors and "over eth1, source 10.20.0.5" in lines[0]
+
+
+def test_el10_haproxy_rpm_checks_the_pinned_checksum(tmp_path: Path) -> None:
+    """EL10 with HAProxy 3.0 downloads the RPM; a wrong checksum is refused; 3.4 skips it."""
+    import hashlib
+
+    from ober.commands import bootstrap as bs
+    from ober.system import OSFamily, SystemInfo
+
+    system = SystemInfo()
+    system.os_family, system.os_id, system.os_version, system.arch = (
+        OSFamily.RHEL,
+        "almalinux",
+        "10.1",
+        "x86_64",
+    )
+    body = b"rpm bytes"
+    answer = patch("urllib.request.urlopen")
+    with (
+        answer as urlopen,
+        patch.object(bs, "get_haproxy_version", return_value="3.0.5"),
+        patch.object(bs.tempfile, "mkdtemp", return_value=str(tmp_path)),
+        patch.dict(bs.EL10_HAPROXY_SHA256, {"x86_64": hashlib.sha256(body).hexdigest()}),
+    ):
+        urlopen.return_value.__enter__.return_value.read.return_value = body
+        path = bs._el10_haproxy_rpm(system)
+        assert path and Path(path).read_bytes() == body
+        assert urlopen.call_args.args[0].endswith("haproxy-3.4.8-1.el10.x86_64.rpm")
+        urlopen.return_value.__enter__.return_value.read.return_value = b"changed"
+        assert bs._el10_haproxy_rpm(system) is None
+    with patch.object(bs, "get_haproxy_version", return_value="3.4.8"):
+        assert not bs.el10_needs_haproxy_rpm(system)
+    system.os_id = "amzn"
+    assert not bs.el10_needs_haproxy_rpm(system)

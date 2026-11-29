@@ -147,10 +147,13 @@ ober cluster init IP... --backend HOST[:PORT] [--backend ...] [--cert PEM] [--al
 Sets up a keepalived cluster. It logs in to each IP over SSH: an IP that a host has on a NIC
 (shorter than /32) is a node, every other IP is a floating IP (VIP). It stops when two node IPs
 are the same host (`/etc/machine-id`), when there are fewer than 2 nodes or no floating IP, and
-when a floating IP that no node has answers ping or ARP. Without `--cert` it uses the
+when a floating IP that no node has answers ping or ARP. A server that refuses the SSH key gets
+a line to paste (init makes a key when there is none and checks again). An IP with no answer at
+all is a floating IP after a yes (`-y`: always). Each node must reach each backend
+(`curl`), else init stops with the reason. Without `--cert` it uses the
 certificate that a node already has (`ober --json status`). The S3 hostnames come from the
 certificate SAN. Public VIPs get `exposure: internet` and need `--allow`. For each node, one at
-a time: install ober if missing, `ober bootstrap -y` if not bootstrapped, write the certificate,
+a time: install ober if missing, `ober bootstrap -y PATH` if not bootstrapped, write the certificate,
 `ober.local.yaml` (`local_ip`) and `ober.yaml`, then `ober apply -f -` when keepalived mode
 already runs (else `ober stop`, `ober config --non-interactive`), and `ober start`. It stops at
 the first failure. All nodes must use the same install path.

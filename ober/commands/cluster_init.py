@@ -301,6 +301,10 @@ def _probe_with_keys(ips: list[str], config: OberConfig, ask: bool) -> list[Host
             f"  sudo mkdir -p -m 700 ~{user}/.ssh && echo '{key}'"
             f" | sudo tee -a ~{user}/.ssh/authorized_keys"
         )
+        console.print(
+            "If one of these addresses is not one of your servers, another device uses it:"
+            " remove it from the list and choose a free address."
+        )
         if not ask:
             console.print("Then start ober cluster init again.")
             return None
@@ -412,7 +416,7 @@ def run_init(
         if not node.has_ober:
             steps.append((INSTALL.format(v=__version__), None))
         if not node.install_path:
-            steps.append(("sudo -n ober bootstrap -y", None))
+            steps.append((f"sudo -n ober bootstrap -y {shlex.quote(install)}", None))
         cert_q = shlex.quote(cert_path)
         cert_dir, new = shlex.quote(os.path.dirname(cert_path)), shlex.quote(cert_path + ".new")
         steps += [
