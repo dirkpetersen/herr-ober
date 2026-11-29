@@ -32,7 +32,7 @@ For host BIOS and kernel settings, a full VM config and a verification checklist
     reviewed script. The script installs the newest herr-ober from PyPI.
 
     ```bash
-    OBER_TAG=v0.6.1
+    OBER_TAG=v0.6.2
     curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/$OBER_TAG/install.sh" | sudo bash
     sudo ober bootstrap
     ```
@@ -162,7 +162,13 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
   from your network team. On RHEL 10, bootstrap installs HAProxy 3.4 itself (see [Bootstrap](#3-bootstrap)).
 - Init shows its plan and asks before it changes anything (`-y` skips all questions; then an
   address that does not answer becomes a floating IP, so a switched-off server must be on).
-  When a step fails, init says where and why. Fix it and run the same command again.
+  After each server starts, init waits until it is healthy (up to 90 s) and stops there if
+  not, so a problem never reaches the next server. When a step fails, init says where and why.
+  Fix it and run the same command again.
+- **New servers on Amazon Linux 2027:** its pip installs only packages that are older than one
+  day (`uploaded-prior-to` in `/etc/pip.conf`). On the day of an ober release, a new server
+  gets the previous release. Init checks the installed version, stops, and shows the command
+  that installs the right version.
 
 `sudo ober config` on a node with no `ober.yaml` asks the same things, each with an example:
 the IPs, the storage address, the certificate file (Enter = the one the servers have) and, only
