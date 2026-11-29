@@ -12,12 +12,16 @@ Init installs and bootstraps ober where needed, writes ober.yaml and ober.local.
 import ipaddress
 import json
 import os
+import pwd
 import re
 import shlex
 import ssl
+import subprocess
+import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import click
@@ -61,6 +65,18 @@ class Host:
         return next((d for d, a, _ in self.addrs if a == self.ip), "")
 
     @property
+    def ssh(self) -> str:
+        """``ok``, ``auth`` (SSH answers, the key is refused), ``hostkey`` or ``none``."""
+        e = self.error.lower()
+        if not e:
+            return "ok"
+        if "permission denied" in e:
+            return "auth"
+        if "host key" in e or "identification has changed" in e:
+            return "hostkey"
+        return "none"
+
+    @property
     def is_node(self) -> bool:
         """The host has this IP on a NIC as a normal address (a VIP is a /32)."""
         return any(a == self.ip and p < 32 for _, a, p in self.addrs)
@@ -88,17 +104,29 @@ def classify(hosts: list[Host]) -> tuple[list[Host], list[str], list[str]]:
     seen: dict[str, str] = {}
     for h in nodes:
         if h.machine_id in seen:
-            errors.append(f"{h.ip} and {seen[h.machine_id]} are the same host")
+            errors.append(
+                f"{h.ip} and {seen[h.machine_id]} are two addresses of the same server."
+                " Give only one address per server."
+            )
         seen[h.machine_id] = h.ip
     held = {a for h in nodes for _, a, _ in h.addrs}
     for ip in floating:
         on_host = next((h for h in hosts if h.ip == ip and not h.error), None)
         if on_host and ip not in held:  # SSH works and the IP is a /32, but not on a node
-            errors.append(f"{ip} is a /32 on a host that is not in the list")
+            errors.append(
+                f"{ip} is an extra address of a server that is not in your list. Remove {ip},"
+                " or add the main address of that server."
+            )
     if len(nodes) < 2:
-        errors.append(f"need 2 or more nodes, found {len(nodes)}")
+        errors.append(
+            f"Ober found {len(nodes)} server(s) it can log in to. A cluster needs 2 or more:"
+            " give the main address of each server."
+        )
     if not floating:
-        errors.append("no floating IP: give one IP that no node has")
+        errors.append(
+            "All addresses belong to servers. Add one free address per server: clients"
+            " connect to these floating IPs, and they move to another server when one fails."
+        )
     return nodes, floating, errors
 
 
@@ -109,10 +137,10 @@ def parse_backend(text: str) -> tuple[str, bool]:
     hostport = rest.split("/", 1)[0]
     host, _, port = hostport.rpartition(":") if ":" in hostport else (hostport, "", "")
     if not host:
-        raise click.BadParameter(f"no host in {text!r}")
+        raise click.BadParameter(f"{text!r} has no host name, example: s3.example.org")
     port = port or ("80" if scheme == "http" else "443")
     if not port.isdigit():
-        raise click.BadParameter(f"bad port in {text!r}")
+        raise click.BadParameter(f"{text!r} has a bad port, example: rgw1.example.org:7480")
     return f"{host}:{port}", scheme == "https" or (scheme != "http" and port == "443")
 
 
@@ -172,24 +200,46 @@ def _in_use(probe_node: str, config: OberConfig, ip: str) -> bool:
     return "ANSWER" in out or "lladdr" in out
 
 
-def _backend_routes(node: Host, config: OberConfig, servers: list[str]) -> list[str]:
-    """One line per backend server: the NIC and source address this node uses for it."""
-    lines = []
+CURL_ERRORS = {
+    6: "cannot find this name: check the spelling and the DNS server of this server",
+    7: "the connection is refused: check the port, and that the storage service runs",
+    28: "no answer: check the network and firewalls between this server and the storage",
+    35: "the TLS handshake fails: is this port HTTPS?",
+    60: "its TLS certificate is not trusted by this server",
+}
+
+
+def check_backends(
+    node: Host, config: OberConfig, backends: list[tuple[str, bool]]
+) -> tuple[list[str], list[str]]:
+    """Lines to show and errors: can ``node`` reach each backend, and over which NIC."""
+    lines, errors = [], []
     nics = {d for d, _, p in node.addrs if d != "lo" and p < 32}  # lo-vip has only /32s
-    for server in servers:
-        host = shlex.quote(server.rsplit(":", 1)[0])
-        cmd = f"ip route get $(getent ahostsv4 {host} | awk 'NR==1{{print $1}}')"
-        rc, out = _run_on(node.ip, config, cmd)
-        m = _ROUTE_RE.search(out)
-        if rc != 0 or not m:
-            lines.append(f"[red]{node.ip}: cannot resolve or route {escape(server)}[/red]")
+    for server, tls in backends:
+        url = shlex.quote(f"{'https' if tls else 'http'}://{server}/")
+        _, out = _run_on(
+            node.ip,
+            config,
+            f"curl -sS -o /dev/null --max-time 10 -w '%{{http_code}}' {url}; echo \" rc=$?\";"
+            f" ip route get $(getent ahostsv4 {shlex.quote(server.rsplit(':', 1)[0])}"
+            " | awk 'NR==1{print $1}') 2>/dev/null",
+        )
+        m = re.search(r"\brc=(\d+)", out)
+        rc = int(m.group(1)) if m else 1
+        if rc != 0:
+            why = CURL_ERRORS.get(rc, f"curl error {rc}")
+            errors.append(f"{node.ip} cannot reach the storage {server}: {why}.")
             continue
-        dev, src = m.groups()
+        route = _ROUTE_RE.search(out)
+        via = f" over {route.group(1)}, source {route.group(2)}" if route else ""
         note = ""
-        if dev == node.dev and len(nics) > 1:
-            note = " [yellow](same NIC as the frontend, though the host has more NICs)[/yellow]"
-        lines.append(f"{node.ip}: {escape(server)} -> {dev}, source {src}{note}")
-    return lines
+        if route and route.group(1) == node.dev and len(nics) > 1:
+            note = (
+                " [yellow](the same network card as the clients, although this server has"
+                " more: check the routes if the storage has its own network)[/yellow]"
+            )
+        lines.append(f"{node.ip}: reached {escape(server)}{via}{note}")
+    return lines, errors
 
 
 def _existing_cert(nodes: list[Host], config: OberConfig) -> tuple[str, str] | None:
@@ -209,6 +259,54 @@ def _existing_cert(nodes: list[Host], config: OberConfig) -> tuple[str, str] | N
     return None
 
 
+def _public_key() -> str:
+    """This user's SSH public key; makes an ed25519 key when there is none."""
+    ssh = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".ssh"  # ssh uses this, not $HOME
+    keys = sorted(ssh.glob("id_*.pub"))
+    if not keys:
+        ssh.mkdir(mode=0o700, exist_ok=True)
+        key = ssh / "id_ed25519"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=False)
+        keys = sorted(ssh.glob("id_*.pub"))
+    return keys[0].read_text().strip() if keys else ""
+
+
+def _probe(ips: list[str], config: OberConfig) -> list[Host]:
+    with ThreadPoolExecutor(max_workers=min(16, len(ips))) as pool:
+        return list(pool.map(lambda ip: parse_probe(ip, *_run_on(ip, config, PROBE)), ips))
+
+
+def _probe_with_keys(ips: list[str], config: OberConfig, ask: bool) -> list[Host] | None:
+    """Probe; while a server refuses this user's SSH key, show how to add it and try again."""
+    user = pwd.getpwuid(os.getuid()).pw_name
+    while True:
+        hosts = _probe(ips, config)
+        for h in hosts:
+            if h.ssh == "hostkey":
+                console.print(
+                    f"[red]Error:[/red] {h.ip} shows another SSH host key than before. If you"
+                    f" installed that server again, run: ssh-keygen -R {h.ip}, then start"
+                    " again. If not, stop: someone may be between you and that server."
+                )
+                return None
+        refused = [h.ip for h in hosts if h.ssh == "auth"]
+        if not refused:
+            return hosts
+        key = _public_key()
+        console.print(
+            f"[yellow]{', '.join(refused)} answer(s) SSH but do not accept the key of {user}"
+            " on this server yet.[/yellow] Log in to each of them once and run:"
+        )
+        click.echo(
+            f"  sudo mkdir -p -m 700 ~{user}/.ssh && echo '{key}'"
+            f" | sudo tee -a ~{user}/.ssh/authorized_keys"
+        )
+        if not ask:
+            console.print("Then start ober cluster init again.")
+            return None
+        click.confirm("Done on all of them? Check again", default=True, abort=True)
+
+
 def run_init(
     ips: list[str], backend_specs: list[str], cert_text: str | None, allow: list[str], yes: bool
 ) -> bool:
@@ -218,7 +316,7 @@ def run_init(
         try:
             ipaddress.IPv4Address(ip)
         except ValueError:
-            console.print(f"[red]Error:[/red] {escape(ip)} is not an IPv4 address")
+            console.print(f"[red]Error:[/red] {escape(ip)} is not an IP address like 10.0.0.11")
             return False
     try:
         backends = [parse_backend(b) for b in backend_specs]
@@ -226,25 +324,44 @@ def run_init(
         console.print(f"[red]Error:[/red] {escape(exc.message)}")
         return False
     if not backends:
-        console.print("[red]Error:[/red] give a backend")
+        console.print("[red]Error:[/red] give the storage address, example: s3.example.org")
         return False
     if len({tls for _, tls in backends}) > 1:
-        console.print("[red]Error:[/red] mix of TLS and plain backends")
+        console.print("[red]Error:[/red] give only HTTPS or only HTTP storage addresses")
         return False
 
-    with ThreadPoolExecutor(max_workers=min(16, len(ips))) as pool:
-        hosts = list(pool.map(lambda ip: parse_probe(ip, *_run_on(ip, config, PROBE)), ips))
+    ask = not yes and sys.stdin.isatty()
+    found_hosts = _probe_with_keys(ips, config, ask)
+    if found_hosts is None:
+        return False
+    hosts = found_hosts
     nodes, floating, errors = classify(hosts)
     held = {a for h in nodes for _, a, _ in h.addrs}
     for ip in floating:
-        if ip not in held and nodes and _in_use(nodes[0].ip, config, ip):
-            errors.append(f"{ip} is not on a node but answers ping or ARP: it is in use")
+        if ip in held or not nodes:
+            continue
+        if _in_use(nodes[0].ip, config, ip):
+            errors.append(
+                f"Another device already uses {ip}, but ober cannot log in to it. If {ip} is"
+                " one of your servers, start SSH on it. If not, choose a free address."
+            )
+        elif ask and not click.confirm(
+            f"{ip} does not answer at all. Use it as a floating IP? Say no if {ip} is one"
+            " of your servers that is switched off.",
+            default=True,
+        ):
+            errors.append(f"Start the server {ip}, then run ober cluster init again.")
     paths = {h.install_path for h in nodes if h.install_path}
     if len(paths) > 1:
-        errors.append(f"nodes use different install paths: {', '.join(sorted(paths))}")
-    for h in hosts:
-        if h.error:
-            console.print(f"[dim]{escape(h.ip)}: no SSH ({escape(h.error)})[/dim]")
+        errors.append(
+            f"The servers have ober in different folders ({', '.join(sorted(paths))})."
+            " Use the same folder on all of them."
+        )
+    for node in nodes:
+        lines, backend_errors = check_backends(node, config, backends)
+        for line in lines:
+            console.print(line)
+        errors += backend_errors
     if errors:
         for e in errors:
             console.print(f"[red]Error:[/red] {escape(e)}")
@@ -255,7 +372,10 @@ def run_init(
     if cert_text is None:
         found = _existing_cert(nodes, config)
         if not found:
-            console.print("[red]Error:[/red] no node has a certificate yet: give --cert PEM")
+            console.print(
+                "[red]Error:[/red] No server has a certificate yet. Give the file with the"
+                " certificate and its private key: --cert FILE.pem"
+            )
             return False
         cert_path, cert_text = found
         console.print(f"Using the certificate the nodes have: {escape(cert_path)}")
@@ -271,23 +391,21 @@ def run_init(
     if "allowlist" in data["security"] and not allow:
         public = [v["address"] for v in data["vips"] if v["exposure"] == "internet"]
         console.print(
-            f"[red]Error:[/red] {', '.join(public)} is public. Give --allow CIDR for the client"
-            " networks (internet VIPs deny all other sources), or --allow 0.0.0.0/0."
+            f"[red]Error:[/red] {', '.join(public)} is a public internet address. Say which"
+            " client networks may connect, for example --allow 192.0.2.0/24 (your office) or"
+            " --allow 0.0.0.0/0 (everyone)."
         )
         return False
 
-    console.print(f"[bold]Nodes:[/bold] {', '.join(h.ip for h in nodes)}")
-    console.print(f"[bold]Floating IPs (VIPs):[/bold] {', '.join(floating)}")
-    console.print(f"[bold]Backend:[/bold] {', '.join(s for s, _ in backends)}")
-    console.print(f"[bold]S3 hostnames (from the cert):[/bold] {', '.join(hostnames) or 'any'}")
-    for node in nodes:
-        for line in _backend_routes(node, config, [s for s, _ in backends]):
-            console.print(line)
+    console.print(f"[bold]Servers (nodes):[/bold] {', '.join(h.ip for h in nodes)}")
+    console.print(f"[bold]Floating IPs (clients connect here):[/bold] {', '.join(floating)}")
+    console.print(f"[bold]Storage:[/bold] {', '.join(s for s, _ in backends)}")
+    console.print(f"[bold]S3 names (from the certificate):[/bold] {', '.join(hostnames) or 'any'}")
     if not yes:
-        click.confirm("Set up ober on these nodes, one at a time?", abort=True)
+        click.confirm("Set up ober on these servers, one at a time?", abort=True)
 
     text = yaml.safe_dump(data, sort_keys=False)
-    for node in nodes:
+    for done, node in enumerate(nodes):
         console.print(f"[bold]== {node.ip}[/bold]")
         etc = shlex.quote(f"{install}/etc")
         steps: list[tuple[str, str | None]] = []
@@ -320,7 +438,18 @@ def run_init(
             rc, out = _run_on(node.ip, config, cmd, stdin=stdin)
             if rc != 0:
                 console.print(out.rstrip(), markup=False)
-                console.print(f"[red]Init stopped:[/red] {escape(node.ip)}: {escape(cmd[:60])}")
+                hint = (
+                    " The SSH user needs sudo without a password there."
+                    if "password is required" in out
+                    else ""
+                )
+                console.print(
+                    f"[red]Stopped on {escape(node.ip)}[/red] (step: {escape(cmd[:50])}).{hint}"
+                    " Fix the problem shown above and run the same command again; it is safe"
+                    " to repeat."
+                )
+                if done:
+                    console.print(f"Already set up: {', '.join(h.ip for h in nodes[:done])}")
                 return False
     console.print("[green]Cluster set up.[/green] Check: ober cluster status")
     return True
