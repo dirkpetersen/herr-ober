@@ -32,7 +32,7 @@ For host BIOS and kernel settings, a full VM config and a verification checklist
     reviewed script. The script installs the newest herr-ober from PyPI.
 
     ```bash
-    OBER_TAG=v0.6.0
+    OBER_TAG=v0.6.1
     curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/$OBER_TAG/install.sh" | sudo bash
     sudo ober bootstrap
     ```
@@ -100,8 +100,9 @@ For later upgrades of a running cluster, follow the
    packages and disables their distro units. On Ubuntu it first adds `ppa:vbernat/haproxy-3.4`
    (it builds only for Ubuntu 26.04 and later, so bootstrap refuses 24.04 and Debian). On Amazon Linux 2027
    it installs `haproxy-awslc` and no `frr` (AL2027 has no such package, so no BFD). RHEL 10
-   ships HAProxy 3.0: install the 3.4 RPM first, see
-   [HAProxy 3.4 on RHEL 10](https://github.com/dirkpetersen/herr-ober#haproxy-34-on-rhel-10). On RHEL it keeps SELinux enforcing and
+   ships HAProxy 3.0, so bootstrap downloads the HAProxy 3.4 RPM from the herr-ober releases,
+   checks its pinned SHA-256 and installs it (see
+   [HAProxy 3.4 on RHEL 10](https://github.com/dirkpetersen/herr-ober#haproxy-34-on-rhel-10)). On RHEL it keeps SELinux enforcing and
    loads the `herr_ober` policy module (see [Architecture](architecture.md#d-selinux-rhel-only)).
 4. Installs ExaBGP with pip into the venv `ober` runs from (`exabgp>=4.2,<5`).
 5. Writes the systemd units `ober-http`, `ober-bgp` and `ober-ha` (plus the `ober watch` and
@@ -133,16 +134,24 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
     --backend s3.example.org --cert /path/fullchain-and-key.pem
 ```
 
-- **IPs:** give the node IPs and the floating IPs in one list. Init logs in to each IP. An IP
-  that a host has on a NIC is a node. An IP that no host has is a floating IP (a keepalived VIP).
-  Init stops when a floating IP answers ping or ARP but is not on one of the nodes. Give one
-  floating IP per node, so all nodes carry traffic (DNS round robin). With one floating IP, only
-  one node serves at a time.
+- **IPs:** give the server addresses and the floating IPs in one list. Init logs in to each
+  address. An address that a server has on a network card is a node. An address that no server
+  has is a floating IP (a keepalived VIP): clients connect to it, and it moves to another node
+  when one fails. Init stops when another device already uses a floating IP. When an address
+  does not answer at all, init asks if it is a new floating IP or a server that is switched off.
+  Give one floating IP per node, so all nodes carry traffic (DNS round robin). With one floating
+  IP, only one node serves at a time.
+- **SSH:** init logs in as the user that runs it (root with `sudo`). When a server does not
+  accept that user's SSH key yet, init shows one line to paste on that server and checks again.
+  It makes an SSH key when the user has none, and it trusts a server's host key on first contact
+  (a changed host key stops init).
 - **Backend:** `host[:port]` or `https://host`. Port 443 (the default) uses TLS. Repeat
-  `--backend` for more servers. Init shows the NIC and source address that each node uses for
-  each backend (`ip route get`). Linux already sends backend traffic out of the NIC on the
-  backend VLAN, so ober does not set this. Init warns when backend traffic goes out of the
-  frontend NIC on a host that has more NICs.
+  `--backend` for more servers. Init connects to each backend from each node first and stops
+  with the reason when one cannot reach it (unknown name, refused, no answer, untrusted TLS
+  certificate). It shows the network card and source address that each node uses for each
+  backend. Linux already sends backend traffic out of the card on the backend VLAN, so ober
+  does not set this. Init warns when backend traffic goes out of the client-side card on a host
+  that has more cards.
 - **Certificate:** without `--cert`, init uses the certificate that the nodes already have. The
   S3 hostnames come from the certificate SAN.
 - **Public VIPs** need `--allow CIDR` for the client networks, because internet VIPs deny all
@@ -150,12 +159,15 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
 - Init installs ober (from this version's release tag) and runs `ober bootstrap` where needed,
   writes `ober.yaml` and `ober.local.yaml` (`local_ip`) on each node, and starts ober, one node
   at a time. It always uses keepalived mode: BGP needs the AS numbers and the router address
-  from your network team. On RHEL 10, install the HAProxy 3.4 RPM first (see [Bootstrap](#3-bootstrap)).
-- Init shows its plan and asks before it changes anything (`-y` skips the question). A node that
-  is down looks like a free IP, so check the plan.
+  from your network team. On RHEL 10, bootstrap installs HAProxy 3.4 itself (see [Bootstrap](#3-bootstrap)).
+- Init shows its plan and asks before it changes anything (`-y` skips all questions; then an
+  address that does not answer becomes a floating IP, so a switched-off server must be on).
+  When a step fails, init says where and why. Fix it and run the same command again.
 
-`sudo ober config` on a node with no `ober.yaml` asks the same four things (IPs, backend,
-certificate, client CIDRs) and runs `ober cluster init`. Answer "no" for the full wizard.
+`sudo ober config` on a node with no `ober.yaml` asks the same things, each with an example:
+the IPs, the storage address, the certificate file (Enter = the one the servers have) and, only
+when a floating IP is a public address, the client networks. Then it runs `ober cluster init`.
+Answer "no" to the first question for the full wizard.
 
 **Full wizard:** the interactive wizard selects the HA mode (BGP or Keepalived) and configures VIPs, backends
 and certificates:

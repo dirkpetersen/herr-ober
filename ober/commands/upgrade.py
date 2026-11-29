@@ -2,6 +2,7 @@
 """Ober upgrade command - check and install updates."""
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -12,11 +13,14 @@ from rich.console import Console
 from rich.table import Table
 
 from ober.commands.bootstrap import (
+    EL10_HAPROXY_VERSION,
     EXABGP_SPEC,
     _allow_haproxy_backend_ports,
     _create_systemd_services,
+    _el10_haproxy_rpm,
     _get_current_venv_path,
     _own_state_dir,
+    el10_needs_haproxy_rpm,
 )
 from ober.config import OberConfig
 from ober.system import (
@@ -209,6 +213,8 @@ def _check_haproxy_update(system: SystemInfo) -> dict[str, Any]:
                         break
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
+        if el10_needs_haproxy_rpm(system):  # EL10 ships 3.0: the pinned 3.4 RPM
+            result.update(available=EL10_HAPROXY_VERSION, update_available=True)
 
     return result
 
@@ -260,7 +266,10 @@ def _upgrade_haproxy(system: SystemInfo) -> None:
         console.print("[green]HAProxy upgraded[/green]")
 
     elif system.os_family == OSFamily.RHEL:
-        run_command(["dnf", "upgrade", "-y", "haproxy"])
+        rpm = _el10_haproxy_rpm(system)
+        run_command(["dnf", "install", "-y", rpm] if rpm else ["dnf", "upgrade", "-y", "haproxy"])
+        if rpm:
+            shutil.rmtree(Path(rpm).parent, ignore_errors=True)
         console.print("[green]HAProxy upgraded[/green]")
 
 

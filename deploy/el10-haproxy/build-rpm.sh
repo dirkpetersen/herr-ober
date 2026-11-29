@@ -19,4 +19,4 @@ rpm -i --define "_topdir $top" ./*.src.rpm
 sed -i 's#%{_bindir}/\(halog\|iprange\|ip6range\)$#%{_sbindir}/\1#' SPECS/haproxy.spec
 dnf -y builddep SPECS/haproxy.spec
 rpmbuild --define "_topdir $top" -bb SPECS/haproxy.spec
-ls "$top"/RPMS/*/haproxy-*.rpm
+ls "$top"/RPMS/*/haproxy-[0-9]*.rpm  # the server package, not debuginfo/debugsource

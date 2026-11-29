@@ -277,16 +277,59 @@ def _quick_setup_wanted() -> bool:
     )
 
 
+def _split_list(text: str) -> list[str]:
+    return [x.strip() for x in text.replace(" ", ",").split(",") if x.strip()]
+
+
+def _ip_list_ok(_answers: object, text: str) -> bool:
+    ips = _split_list(text)
+    if len(ips) < 3 or not all(_validate_ip(ip) for ip in ips):
+        raise inquirer.errors.ValidationError(
+            "", reason="Give 3 or more IP addresses, example: 10.0.0.11, 10.0.0.12, 10.0.0.100"
+        )
+    return True
+
+
+def _file_or_empty(_answers: object, text: str) -> bool:
+    if text.strip() and not Path(text.strip()).is_file():
+        raise inquirer.errors.ValidationError("", reason=f"No such file: {text.strip()}")
+    return True
+
+
 def _quick_setup() -> bool:
     """The minimum questions, then ``ober cluster init`` (see ``cluster_init.run_init``)."""
     from ober.commands.cluster_init import run_init
 
-    split = lambda text: [x.strip() for x in text.split(",") if x.strip()]  # noqa: E731
-    ips = split(inquirer.text(message="All IPs: the nodes and the floating IPs (comma-separated)"))
-    backends = split(inquirer.text(message="S3 backend: host[:port] or https://host"))
-    cert = inquirer.text(message="Certificate PEM file (empty = use the one the nodes have)")
-    allow = split(inquirer.text(message="Client CIDRs for public VIPs (empty for private VIPs)"))
-    text = Path(cert).read_text() if cert.strip() else None
+    console.print(
+        "Give the address of each server and one free address per server for the clients"
+        " (floating IPs). Ober logs in to each address and finds out which is which."
+    )
+    ips = _split_list(
+        inquirer.text(
+            message="Server and floating IPs (example: 10.0.0.11, 10.0.0.12, 10.0.0.100)",
+            validate=_ip_list_ok,
+        )
+    )
+    backends = _split_list(
+        inquirer.text(
+            message="S3 storage address (example: s3.example.org or rgw1.example.org:7480)",
+            validate=lambda _a, t: bool(t.strip()),
+        )
+    )
+    cert = inquirer.text(
+        message="Certificate file with its private key (Enter = the one the servers have)",
+        validate=_file_or_empty,
+    ).strip()
+    allow: list[str] = []
+    if any(ipaddress.ip_address(ip).is_global for ip in ips):
+        allow = _split_list(
+            inquirer.text(
+                message="Which client networks may connect? (example: 192.0.2.0/24;"
+                " 0.0.0.0/0 = everyone)",
+                validate=lambda _a, t: bool(_split_list(t)),
+            )
+        )
+    text = Path(cert).read_text() if cert else None
     return run_init(ips, backends, text, allow, yes=False)
 
 

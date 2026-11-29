@@ -47,7 +47,18 @@ def _is_local(node: str, config: OberConfig) -> bool:
 
 
 def _ssh(node: str, timeout: int) -> list[str]:
-    return ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}", "--", node]
+    # accept-new: trust a server on first contact, refuse a changed key
+    return [
+        "ssh",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        f"ConnectTimeout={timeout}",
+        "--",
+        node,
+    ]
 
 
 def run_on_other_nodes(ctx: click.Context, remote: str, stdin: str | None = None) -> None:

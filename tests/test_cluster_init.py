@@ -33,9 +33,9 @@ def test_parse_probe_and_classify() -> None:
 
     twice = ci.parse_probe("10.0.1.11", 0, probe_out("a", [("eth1", "10.0.1.11/24")]))
     _, _, errors = ci.classify([n1, twice, down])
-    assert any("same host" in e for e in errors)
+    assert any("same server" in e for e in errors)
     _, _, errors = ci.classify([n1, n2])
-    assert any("no floating IP" in e for e in errors)
+    assert any("All addresses belong to servers" in e for e in errors)
 
 
 @pytest.mark.parametrize(
@@ -99,8 +99,8 @@ def test_run_init_reuses_node_cert_and_runs_steps(tmp_path: Path) -> None:
             return 2, '{"certificate": {"path": "/opt/herr-ober/etc/certs/old.pem"}}\nwarn\n'
         if cmd.startswith("sudo -n cat"):
             return 0, pem
-        if cmd.startswith("ip route get"):
-            return 0, "54.1.2.3 via 10.0.0.1 dev eth0 src 10.0.0.11 uid 0"
+        if cmd.startswith("curl"):
+            return 0, "403 rc=0\n54.1.2.3 via 10.0.0.1 dev eth0 src 10.0.0.11 uid 0"
         return 0, ""
 
     with patch.object(ci, "_run_on", side_effect=run_on):
@@ -109,9 +109,9 @@ def test_run_init_reuses_node_cert_and_runs_steps(tmp_path: Path) -> None:
         )
     steps = [(ip, cmd) for ip, cmd, _ in calls if cmd != ci.PROBE]
     n2 = [cmd for ip, cmd in steps if ip == "10.0.0.12"]
-    assert any(c.startswith("curl -fsSL") for c in n2)
-    assert "sudo -n ober bootstrap -y" in n2
-    assert not any(c.startswith("curl") for ip, c in steps if ip == "10.0.0.11")
+    assert any("install.sh" in c for c in n2)
+    assert "sudo -n ober bootstrap -y /opt/herr-ober" in n2
+    assert not any("install.sh" in c for ip, c in steps if ip == "10.0.0.11")
     assert n2[-1] == "sudo -n ober start"
     shared = next(s for ip, c, s in calls if ip == "10.0.0.12" and "ober apply" in c)
     assert shared is not None
@@ -135,6 +135,8 @@ def test_run_init_refuses_ip_in_use() -> None:
             return (0, probes[ip]) if ip in probes else (255, "Connection refused")
         if cmd.startswith("ping"):
             return 0, "ANSWER\n10.0.0.100 dev eth0 lladdr 52:54:00:00:00:01 REACHABLE"
+        if cmd.startswith("curl"):
+            return 0, "403 rc=0"
         raise AssertionError(f"must not run {cmd}")
 
     with patch.object(ci, "_run_on", side_effect=run_on):
@@ -149,12 +151,73 @@ def test_wizard_quick_setup_asks_four_things(tmp_path: Path) -> None:
 
     pem = tmp_path / "c.pem"
     pem.write_text("PEM")
-    answers = iter(["10.0.0.11, 10.0.0.12,10.0.0.100", "s3.example.org", str(pem), ""])
+    answers = iter(["10.0.0.11, 10.0.0.12 10.0.0.100", "s3.example.org", str(pem)])
     with (
-        patch.object(cfg.inquirer, "text", side_effect=lambda **_: next(answers)),
+        patch.object(cfg.inquirer, "text", side_effect=lambda **_: next(answers)),  # no CIDR:
         patch.object(ci, "run_init", return_value=True) as run,
     ):
         assert cfg._quick_setup()
     run.assert_called_once_with(
         ["10.0.0.11", "10.0.0.12", "10.0.0.100"], ["s3.example.org"], "PEM", [], yes=False
     )
+
+
+def test_ssh_problems_are_explained() -> None:
+    """A refused key prints the line to paste; a changed host key stops."""
+    assert ci.parse_probe("a", 255, "root@a: Permission denied (publickey).").ssh == "auth"
+    assert ci.parse_probe("a", 255, "Host key verification failed.").ssh == "hostkey"
+    assert ci.parse_probe("a", 255, "connect to host a port 22: No route to host").ssh == "none"
+    refused = ci.parse_probe("10.0.0.12", 255, "Permission denied (publickey).")
+    with (
+        patch.object(ci, "_probe", return_value=[refused]),
+        patch.object(ci, "_public_key", return_value="ssh-ed25519 AAAA root@n1"),
+        patch.object(ci.click, "echo") as echo,
+    ):
+        assert ci._probe_with_keys(["10.0.0.12"], None, ask=False) is None  # type: ignore[arg-type]
+    assert "ssh-ed25519 AAAA root@n1" in echo.call_args.args[0]
+    assert "authorized_keys" in echo.call_args.args[0]
+
+
+def test_unreachable_backend_is_an_error() -> None:
+    node = ci.parse_probe("10.0.0.11", 0, probe_out("a", [("eth0", "10.0.0.11/24")]))
+    with patch.object(ci, "_run_on", return_value=(0, "000 rc=6\n")):
+        lines, errors = ci.check_backends(node, None, [("s3.example.org:443", True)])  # type: ignore[arg-type]
+    assert not lines and "cannot find this name" in errors[0]
+    out = "403 rc=0\n10.20.0.9 dev eth1 src 10.20.0.5 uid 0\n"
+    with patch.object(ci, "_run_on", return_value=(0, out)):
+        lines, errors = ci.check_backends(node, None, [("rgw1:7480", False)])  # type: ignore[arg-type]
+    assert not errors and "over eth1, source 10.20.0.5" in lines[0]
+
+
+def test_el10_haproxy_rpm_checks_the_pinned_checksum(tmp_path: Path) -> None:
+    """EL10 with HAProxy 3.0 downloads the RPM; a wrong checksum is refused; 3.4 skips it."""
+    import hashlib
+
+    from ober.commands import bootstrap as bs
+    from ober.system import OSFamily, SystemInfo
+
+    system = SystemInfo()
+    system.os_family, system.os_id, system.os_version, system.arch = (
+        OSFamily.RHEL,
+        "almalinux",
+        "10.1",
+        "x86_64",
+    )
+    body = b"rpm bytes"
+    answer = patch("urllib.request.urlopen")
+    with (
+        answer as urlopen,
+        patch.object(bs, "get_haproxy_version", return_value="3.0.5"),
+        patch.object(bs.tempfile, "mkdtemp", return_value=str(tmp_path)),
+        patch.dict(bs.EL10_HAPROXY_SHA256, {"x86_64": hashlib.sha256(body).hexdigest()}),
+    ):
+        urlopen.return_value.__enter__.return_value.read.return_value = body
+        path = bs._el10_haproxy_rpm(system)
+        assert path and Path(path).read_bytes() == body
+        assert urlopen.call_args.args[0].endswith("haproxy-3.4.8-1.el10.x86_64.rpm")
+        urlopen.return_value.__enter__.return_value.read.return_value = b"changed"
+        assert bs._el10_haproxy_rpm(system) is None
+    with patch.object(bs, "get_haproxy_version", return_value="3.4.8"):
+        assert not bs.el10_needs_haproxy_rpm(system)
+    system.os_id = "amzn"
+    assert not bs.el10_needs_haproxy_rpm(system)

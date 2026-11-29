@@ -8,7 +8,7 @@
 
 **High-Performance S3 Ingress Controller (BGP/ECMP or VRRP)**
 
-Herr Ober ("Head Waiter") is a lightweight, high-throughput (50GB/s+) ingress controller designed for Ceph RGW clusters. It uses **HAProxy 3.4** for SSL offloading: from the PPA on Ubuntu 26.04, from a rebuilt Fedora RPM on RHEL 10 (see below), and `haproxy-awslc` (AWS-LC FIPS) on Amazon Linux 2027. Other releases (Ubuntu 24.04, Debian) have no HAProxy 3.4 package and are not supported; bootstrap refuses them. It has two HA modes:
+Herr Ober ("Head Waiter") is a lightweight, high-throughput (50GB/s+) ingress controller designed for Ceph RGW clusters. It uses **HAProxy 3.4** for SSL offloading: from the PPA on Ubuntu 26.04, from a rebuilt Fedora RPM on RHEL 10 that bootstrap downloads (see below), and `haproxy-awslc` (AWS-LC FIPS) on Amazon Linux 2027. Other releases (Ubuntu 24.04, Debian) have no HAProxy 3.4 package and are not supported; bootstrap refuses them. It has two HA modes:
 
 - **BGP/ECMP Mode** - Uses **ExaBGP** for Layer 3 HA via BGP (requires BGP-capable router)
 - **Keepalived Mode** - Uses **VRRP** for VIP failover (no BGP required)
@@ -46,7 +46,7 @@ For host BIOS and kernel settings, a full VM config and a verification checklist
 [releases](https://github.com/dirkpetersen/herr-ober/releases)), not `main`, so you run a
 reviewed script. The script installs the newest herr-ober from PyPI.
 ```bash
-OBER_TAG=v0.6.0
+OBER_TAG=v0.6.1
 curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/$OBER_TAG/install.sh" | sudo bash
 sudo ober bootstrap
 ```
@@ -77,10 +77,13 @@ Amazon Linux has no NetworkManager, so in BGP mode `ober config` puts the VIPs o
 with systemd-networkd (`/etc/systemd/network/60-lo-vip.{netdev,network}`). These files match
 only `lo-vip`; the ENI configuration of amazon-ec2-net-utils is not changed.
 
-**HAProxy 3.4 on RHEL 10:** RHEL, AlmaLinux and Rocky 10 ship only HAProxy 3.0. Before
-`ober bootstrap`, build the 3.4 RPM from the Fedora source RPM on one EL10 host of the same CPU
-architecture, and install it on each node (`dnf` then keeps it, because it is newer than 3.0). It
-was tested on AlmaLinux 10; on RHEL it enables the CodeReady Builder repo with subscription-manager:
+**HAProxy 3.4 on RHEL 10:** RHEL, AlmaLinux and Rocky 10 ship only HAProxy 3.0, so
+`ober bootstrap` downloads the HAProxy 3.4 RPM for x86_64 or aarch64 from the
+[`haproxy-3.4.8-el10`](https://github.com/dirkpetersen/herr-ober/releases/tag/haproxy-3.4.8-el10)
+release, checks its SHA-256 (pinned in ober) and installs it. You do not need to do anything.
+The RPM is built from the Fedora source RPM by `deploy/el10-haproxy/build-rpm.sh` in the
+`HAProxy EL10 RPM` workflow. To build it yourself (for example without internet access), run
+the script as root on an EL10 host of the same CPU type and install the RPM before bootstrap:
 ```bash
 sudo deploy/el10-haproxy/build-rpm.sh      # prints /var/tmp/haproxy-rpm.*/RPMS/<arch>/haproxy-3.4*.rpm
 sudo dnf install -y /var/tmp/haproxy-rpm.*/RPMS/*/haproxy-3.4*.rpm
@@ -108,16 +111,24 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
     --backend s3.example.org --cert /path/fullchain-and-key.pem
 ```
 
-- **IPs:** give the node IPs and the floating IPs in one list. Init logs in to each IP. An IP
-  that a host has on a NIC is a node. An IP that no host has is a floating IP (a keepalived VIP).
-  Init stops when a floating IP answers ping or ARP but is not on one of the nodes. Give one
-  floating IP per node, so all nodes carry traffic (DNS round robin). With one floating IP, only
-  one node serves at a time.
+- **IPs:** give the server addresses and the floating IPs in one list. Init logs in to each
+  address. An address that a server has on a network card is a node. An address that no server
+  has is a floating IP (a keepalived VIP): clients connect to it, and it moves to another node
+  when one fails. Init stops when another device already uses a floating IP. When an address
+  does not answer at all, init asks if it is a new floating IP or a server that is switched off.
+  Give one floating IP per node, so all nodes carry traffic (DNS round robin). With one floating
+  IP, only one node serves at a time.
+- **SSH:** init logs in as the user that runs it (root with `sudo`). When a server does not
+  accept that user's SSH key yet, init shows one line to paste on that server and checks again.
+  It makes an SSH key when the user has none, and it trusts a server's host key on first contact
+  (a changed host key stops init).
 - **Backend:** `host[:port]` or `https://host`. Port 443 (the default) uses TLS. Repeat
-  `--backend` for more servers. Init shows the NIC and source address that each node uses for
-  each backend (`ip route get`). Linux already sends backend traffic out of the NIC on the
-  backend VLAN, so ober does not set this. Init warns when backend traffic goes out of the
-  frontend NIC on a host that has more NICs.
+  `--backend` for more servers. Init connects to each backend from each node first and stops
+  with the reason when one cannot reach it (unknown name, refused, no answer, untrusted TLS
+  certificate). It shows the network card and source address that each node uses for each
+  backend. Linux already sends backend traffic out of the card on the backend VLAN, so ober
+  does not set this. Init warns when backend traffic goes out of the client-side card on a host
+  that has more cards.
 - **Certificate:** without `--cert`, init uses the certificate that the nodes already have. The
   S3 hostnames come from the certificate SAN.
 - **Public VIPs** need `--allow CIDR` for the client networks, because internet VIPs deny all
@@ -125,12 +136,15 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
 - Init installs ober (from this version's release tag) and runs `ober bootstrap` where needed,
   writes `ober.yaml` and `ober.local.yaml` (`local_ip`) on each node, and starts ober, one node
   at a time. It always uses keepalived mode: BGP needs the AS numbers and the router address
-  from your network team. On RHEL 10, install the HAProxy 3.4 RPM first (see above).
-- Init shows its plan and asks before it changes anything (`-y` skips the question). A node that
-  is down looks like a free IP, so check the plan.
+  from your network team. On RHEL 10, bootstrap installs HAProxy 3.4 itself (see above).
+- Init shows its plan and asks before it changes anything (`-y` skips all questions; then an
+  address that does not answer becomes a floating IP, so a switched-off server must be on).
+  When a step fails, init says where and why. Fix it and run the same command again.
 
-`sudo ober config` on a node with no `ober.yaml` asks the same four things (IPs, backend,
-certificate, client CIDRs) and runs `ober cluster init`. Answer "no" for the full wizard.
+`sudo ober config` on a node with no `ober.yaml` asks the same things, each with an example:
+the IPs, the storage address, the certificate file (Enter = the one the servers have) and, only
+when a floating IP is a public address, the client networks. Then it runs `ober cluster init`.
+Answer "no" to the first question for the full wizard.
 
 **Full wizard:** interactive wizard to select HA mode (BGP or Keepalived) and configure VIPs, backends, and certificates.
 
@@ -332,11 +346,13 @@ steps by hand, on each node:
 6. `sudo ober maintenance off`.
 7. Wait until `sudo ober cluster status` exits 0 again, then go to the next node.
 
-**Moving existing nodes to HAProxy 3.4:** `ober upgrade` only updates the installed package; it
-does not change the PPA or install the EL10 RPM. Use `--command` for this:
+**Moving existing nodes to HAProxy 3.4:** on RHEL 10, `ober upgrade` installs the pinned HAProxy
+3.4 RPM (see "HAProxy 3.4 on RHEL 10"), so a plain `sudo ober cluster upgrade` moves the nodes.
+On Ubuntu, `ober upgrade` only updates the installed package and does not change the PPA. Use
+`--command` for this:
 - Ubuntu 26.04: `sudo ober cluster upgrade --command "rm -f /etc/apt/sources.list.d/vbernat-ubuntu-haproxy-*.sources && add-apt-repository -y ppa:vbernat/haproxy-3.4 && DEBIAN_FRONTEND=noninteractive apt-get install -y haproxy"` (it replaces the older HAProxy PPA; checked on 26.04).
   On an amd64v3 host, add `Architectures: amd64` to the new PPA `.sources` file, as bootstrap does.
-- RHEL 10: copy the RPM from `deploy/el10-haproxy/build-rpm.sh` to each node, then
+- RHEL 10 with an RPM that you built yourself: copy it to each node, then
   `sudo ober cluster upgrade --command "dnf install -y /root/haproxy-3.4.8-1.el10.<arch>.rpm"`
   (tested in the AWS lab: 0 failed requests).
 
