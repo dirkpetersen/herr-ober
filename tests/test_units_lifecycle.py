@@ -229,6 +229,28 @@ def test_upgrade_units_use_running_venv_without_venv_path(temp_dir: Path) -> Non
     cs.assert_called_once_with(config, Path("/opt/herr-ober"))
 
 
+def test_upgrade_rewrites_keepalived_conf_and_restores_on_bad_check(temp_dir: Path) -> None:
+    """Upgrade writes the new keepalived.conf and reloads; a failed check puts the old one back."""
+    from ober.config import VIPConfig
+
+    config = OberConfig(install_path=temp_dir, ha_mode="keepalived", local_ip="10.0.0.1")
+    config.vips = [VIPConfig(address="10.0.0.100")]
+    config.keepalived_config_path.parent.mkdir(parents=True)
+    path = config.keepalived_config_path
+    for check_rc, want_reload in ((0, True), (1, False)):
+        path.write_text("old\n")
+        with (
+            patch.object(up, "ServiceInfo") as svc,
+            patch.object(up, "run_command", return_value=MagicMock(returncode=check_rc)) as run,
+            patch("ober.system.SystemInfo.get_local_ip", return_value="10.0.0.1"),
+        ):
+            svc.from_service_name.return_value.is_active = True
+            up._rerender_keepalived(config)
+        reloaded = ["systemctl", "reload", "ober-ha"] in [c.args[0] for c in run.call_args_list]
+        assert reloaded is want_reload
+        assert ("ober health --once" in path.read_text()) is want_reload
+
+
 def test_exabgp_check_offers_install_when_missing(temp_dir: Path) -> None:
     config = _pipx_venv(temp_dir)
     out = MagicMock(returncode=0, stdout="Available versions: 5.0.15, 4.2.25\n")

@@ -21,6 +21,7 @@ def _isolate_install_pointer(
     monkeypatch.setattr("ober.config.INSTALL_POINTER_PATH", pointer)
     # this host's real addresses must not make a test node "local"
     monkeypatch.setattr("ober.commands.cluster._local_addrs", lambda: frozenset())
+    monkeypatch.setattr("ober.commands.cluster_init._forget_host_key", lambda _ip: None)
     monkeypatch.delenv("OBER_INSTALL_PATH", raising=False)
     # No real /etc/frr; FRR counts as not installed unless a test creates the fake bfdd
     frr = tmp_path_factory.mktemp("frr")

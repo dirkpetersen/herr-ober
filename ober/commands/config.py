@@ -1639,7 +1639,7 @@ def _generate_keepalived_config(config: OberConfig) -> None:
         "vrrp_script chk_haproxy {",
         f'    script "{_ober_script()} health --once --timeout 1 --port {config.stats_port}"',
         "    interval 2",
-        "    timeout 3",
+        "    timeout 5  # the first start of the ober script can be slow (lab: t4g)",
         "    weight -50  # Reduce priority by 50 if health check fails",
         "    fall 2      # Require 2 failures before marking down",
         "    rise 15     # 30 s healthy before the priority comes back (no flapping)",
