@@ -1,6 +1,7 @@
 #!/bin/bash
 # Herr Ober installer - https://github.com/dirkpetersen/herr-ober
-# Usage: curl -fsSL https://raw.githubusercontent.com/dirkpetersen/herr-ober/<tag>/install.sh | bash
+# Usage: curl -fsSL https://raw.githubusercontent.com/dirkpetersen/herr-ober/v<X.Y.Z>/install.sh \
+#            | sudo env OBER_VERSION=<X.Y.Z> bash
 set -e
 
 # Check if running as root
@@ -82,6 +83,20 @@ if pipx list 2>/dev/null | grep -q "herr-ober"; then
 else
     # [bgp] pins ExaBGP to the tested range and keeps it through 'pipx reinstall'
     pipx install 'herr-ober[bgp]'
+fi
+
+# OBER_VERSION=X.Y.Z: install exactly that version. Amazon Linux 2027's /etc/pip.conf
+# (uploaded-prior-to) holds back new uploads for a day, so a release-day install would get an
+# old ober: allow the pinned version. Only requirements not already installed skip the wait;
+# pip versions without this option ignore the variable.
+if [ -n "${OBER_VERSION:-}" ]; then
+    case "$OBER_VERSION" in
+        *[!0-9a-z.]*) echo "Error: OBER_VERSION must look like 0.6.3"; exit 1 ;;
+    esac
+    if [ "$(ober --version 2>/dev/null | awk 'NR==1{print $3}')" != "$OBER_VERSION" ]; then
+        echo "Installing herr-ober $OBER_VERSION..."
+        PIP_UPLOADED_PRIOR_TO=P0D pipx runpip herr-ober install -q "herr-ober[bgp]==$OBER_VERSION"
+    fi
 fi
 
 # Make later 'pipx upgrade herr-ober' in a new root shell find the global install

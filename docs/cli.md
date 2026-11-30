@@ -141,7 +141,7 @@ the same on all nodes. Exit 0 (OK), 1 (WARN) or 2 (CRIT), like `ober status --ch
 ## ober cluster init
 
 ```text
-ober cluster init IP... --backend HOST[:PORT] [--backend ...] [--cert PEM] [--allow CIDR ...] [-y]
+ober cluster init IP... --backend HOST[:PORT] [--backend ...] [--cert PEM | --name S3NAME] [--allow CIDR ...] [-y]
 ```
 
 Sets up a keepalived cluster. It logs in to each IP over SSH: an IP that a host has on a NIC
@@ -152,11 +152,14 @@ a line to paste (init makes a key when there is none and checks again). An IP wi
 all is a floating IP after a yes (`-y`: always). Each node must reach each backend
 (`curl`), else init stops with the reason. Without `--cert` it uses the
 certificate that a node already has (`ober --json status`). The S3 hostnames come from the
-certificate SAN. Public VIPs get `exposure: internet` and need `--allow`. For each node, one at
+certificate SAN. When no node has one, `--name` (or the name typed at the prompt) makes a
+self-signed certificate for the name and `*.name`. Public VIPs get `exposure: internet` and need `--allow`. For each node, one at
 a time: install ober if missing (then check that it is this version or newer), `ober bootstrap -y PATH` if not bootstrapped, write the certificate,
 `ober.local.yaml` (`local_ip`) and `ober.yaml`, then `ober apply -f -` when keepalived mode
 already runs (else `ober stop`, `ober config --non-interactive`), `ober start`, and wait up to
-90 s for `ober status --check` to be OK. It stops at the first failure. All nodes must use the same install path.
+90 s for `ober status --check` to be OK. It stops at the first failure. All nodes must use the same install path. At the end it prints the DNS A records
+(each S3 name and `*.name` on each floating IP). The install runs `install.sh` with
+`OBER_VERSION`, so pip installs this exact version.
 
 ## ober cluster upgrade
 

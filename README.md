@@ -44,10 +44,10 @@ For host BIOS and kernel settings, a full VM config and a verification checklist
 
 **One-liner (recommended):** use a release tag (see
 [releases](https://github.com/dirkpetersen/herr-ober/releases)), not `main`, so you run a
-reviewed script. The script installs the newest herr-ober from PyPI.
+reviewed script. `OBER_VERSION` makes the script install exactly that version.
 ```bash
-OBER_TAG=v0.6.2
-curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/$OBER_TAG/install.sh" | sudo bash
+V=0.6.3
+curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/v$V/install.sh" | sudo env OBER_VERSION=$V bash
 sudo ober bootstrap
 ```
 
@@ -130,7 +130,12 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
   does not set this. Init warns when backend traffic goes out of the client-side card on a host
   that has more cards.
 - **Certificate:** without `--cert`, init uses the certificate that the nodes already have. The
-  S3 hostnames come from the certificate SAN.
+  S3 hostnames come from the certificate SAN. When no node has one, `--name s3.example.org`
+  (or the name you type when init asks) makes a temporary self-signed certificate for that name
+  and its bucket names (`*.s3.example.org`). Clients do not trust it: install a real one later
+  with `sudo ober cert install --all-nodes FILE.pem`, or let lego renew one (see Certificates).
+- **DNS:** at the end, init prints the DNS records to add: each S3 name (and `*.name`) with
+  one A record per floating IP.
 - **Public VIPs** need `--allow CIDR` for the client networks, because internet VIPs deny all
   other sources.
 - Init installs ober (from this version's release tag) and runs `ober bootstrap` where needed,
@@ -143,12 +148,13 @@ sudo ober cluster init 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.100 10.0.0.101 10.0.
   not, so a problem never reaches the next server. When a step fails, init says where and why.
   Fix it and run the same command again.
 - **New servers on Amazon Linux 2027:** its pip installs only packages that are older than one
-  day (`uploaded-prior-to` in `/etc/pip.conf`). On the day of an ober release, a new server
-  gets the previous release. Init checks the installed version, stops, and shows the command
-  that installs the right version.
+  day (`uploaded-prior-to` in `/etc/pip.conf`). Init runs `install.sh` with `OBER_VERSION`,
+  which allows that one version, so a new server gets the same version on release day too.
+  Init then checks the installed version.
 
 `sudo ober config` on a node with no `ober.yaml` asks the same things, each with an example:
-the IPs, the storage address, the certificate file (Enter = the one the servers have) and, only
+the IPs, the storage address, the certificate file (Enter = the one the servers have, or a
+temporary one for the S3 name it then asks for) and, only
 when a floating IP is a public address, the client networks. Then it runs `ober cluster init`.
 Answer "no" to the first question for the full wizard.
 
