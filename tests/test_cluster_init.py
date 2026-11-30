@@ -112,7 +112,8 @@ def test_run_init_reuses_node_cert_and_runs_steps(tmp_path: Path) -> None:
     assert any("install.sh" in c for c in n2)
     assert "sudo -n ober bootstrap -y /opt/herr-ober" in n2
     assert not any("install.sh" in c for ip, c in steps if ip == "10.0.0.11")
-    assert n2[-1] == "sudo -n ober start"
+    assert n2[-2:] == ["sudo -n ober start", ci.HEALTH_WAIT]
+    assert any(c.startswith("v=$(ober --version") for c in n2)  # fresh install: version check
     shared = next(s for ip, c, s in calls if ip == "10.0.0.12" and "ober apply" in c)
     assert shared is not None
     data = yaml.safe_load(shared)

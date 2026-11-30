@@ -153,10 +153,10 @@ all is a floating IP after a yes (`-y`: always). Each node must reach each backe
 (`curl`), else init stops with the reason. Without `--cert` it uses the
 certificate that a node already has (`ober --json status`). The S3 hostnames come from the
 certificate SAN. Public VIPs get `exposure: internet` and need `--allow`. For each node, one at
-a time: install ober if missing, `ober bootstrap -y PATH` if not bootstrapped, write the certificate,
+a time: install ober if missing (then check that it is this version or newer), `ober bootstrap -y PATH` if not bootstrapped, write the certificate,
 `ober.local.yaml` (`local_ip`) and `ober.yaml`, then `ober apply -f -` when keepalived mode
-already runs (else `ober stop`, `ober config --non-interactive`), and `ober start`. It stops at
-the first failure. All nodes must use the same install path.
+already runs (else `ober stop`, `ober config --non-interactive`), `ober start`, and wait up to
+90 s for `ober status --check` to be OK. It stops at the first failure. All nodes must use the same install path.
 
 ## ober cluster upgrade
 

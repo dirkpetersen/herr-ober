@@ -40,9 +40,27 @@ PROBE = (
     "cat /etc/machine-id; echo ---; ip -o -4 addr show; echo ---; command -v ober; echo ---;"
     " cat /etc/ober/install_path 2>/dev/null; true"
 )
+# After an install: the node must run this version or newer (pip may hold back new releases)
+VERSION_CHECK = (
+    "v=$(ober --version 2>/dev/null | awk 'NR==1{{print $3}}');"
+    ' [ -n "$v" ] || {{ echo "ober is not installed: see the install output above."; exit 1; }};'
+    ' [ "$(printf \'%s\\n\' {v} "$v" | sort -V | head -1)" = {v} ] && exit 0;'
+    ' echo "This server got ober $v, older than {v} on this host.";'
+    ' grep -qs uploaded-prior-to /etc/pip.conf && echo "Its pip installs only packages that are'
+    " older than the time in /etc/pip.conf (uploaded-prior-to). Wait until then, or run there:"
+    " sudo PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin /usr/local/bin/pipx runpip"
+    ' herr-ober install --uploaded-prior-to=P0D herr-ober=={v}"; exit 1'
+)
+# After start: wait up to 90 s until the node reports OK
+HEALTH_WAIT = (
+    "for i in $(seq 18); do sudo -n ober status --check >/dev/null 2>&1 && exit 0; sleep 5;"
+    " done; sudo -n ober status --check; exit 1"
+)
+# A file, not "curl | bash": a pipe hides a failed download (bash exits 0 on empty input)
 INSTALL = (
-    "curl -fsSL https://raw.githubusercontent.com/dirkpetersen/herr-ober/v{v}/install.sh"
-    " | sudo -n bash"
+    "f=$(mktemp) && curl -fsSL -o $f"
+    " https://raw.githubusercontent.com/dirkpetersen/herr-ober/v{v}/install.sh"
+    " && sudo -n bash $f; rc=$?; rm -f $f; exit $rc"
 )
 _ADDR_RE = re.compile(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", re.M)
 _ROUTE_RE = re.compile(r"\bdev\s+(\S+).*?\bsrc\s+(\S+)")
@@ -412,23 +430,30 @@ def run_init(
     for done, node in enumerate(nodes):
         console.print(f"[bold]== {node.ip}[/bold]")
         etc = shlex.quote(f"{install}/etc")
-        steps: list[tuple[str, str | None]] = []
+        steps: list[tuple[str, str, str | None]] = []
         if not node.has_ober:
-            steps.append((INSTALL.format(v=__version__), None))
+            steps.append(("install ober", INSTALL.format(v=__version__), None))
+            steps.append(("check the ober version", VERSION_CHECK.format(v=__version__), None))
         if not node.install_path:
-            steps.append((f"sudo -n ober bootstrap -y {shlex.quote(install)}", None))
+            steps.append(("bootstrap", f"sudo -n ober bootstrap -y {shlex.quote(install)}", None))
         cert_q = shlex.quote(cert_path)
         cert_dir, new = shlex.quote(os.path.dirname(cert_path)), shlex.quote(cert_path + ".new")
         steps += [
             (  # the cert first: haproxy -c fails without it
+                "write the certificate",
                 "sudo -n sh -c "
                 + shlex.quote(
                     f"umask 077; mkdir -p {cert_dir} && cat > {new} && mv {new} {cert_q}"
                 ),
                 cert_text,
             ),
-            (f"sudo -n tee {etc}/{LOCAL_CONFIG_NAME} >/dev/null", f"local_ip: {node.ip}\n"),
             (
+                f"write {LOCAL_CONFIG_NAME}",
+                f"sudo -n tee {etc}/{LOCAL_CONFIG_NAME} >/dev/null",
+                f"local_ip: {node.ip}\n",
+            ),
+            (
+                "write ober.yaml and apply it",
                 # same mode running: gated reload; else the mode switch (stop, render, start)
                 "if systemctl is-active -q ober-http && systemctl is-active -q ober-ha; then"
                 " sudo -n ober apply --no-diff -f -; else sudo -n ober stop </dev/null >/dev/null"
@@ -436,19 +461,23 @@ def run_init(
                 " && sudo -n ober config --non-interactive; fi",
                 text,
             ),
-            ("sudo -n ober start", None),
+            ("start ober", "sudo -n ober start", None),
+            ("health check", HEALTH_WAIT, None),
         ]
-        for cmd, stdin in steps:
+        for step, cmd, stdin in steps:
             rc, out = _run_on(node.ip, config, cmd, stdin=stdin)
             if rc != 0:
                 console.print(out.rstrip(), markup=False)
-                hint = (
-                    " The SSH user needs sudo without a password there."
-                    if "password is required" in out
-                    else ""
-                )
+                hint = ""
+                if "password is required" in out:
+                    hint = " The SSH user needs sudo without a password there."
+                elif cmd == HEALTH_WAIT:
+                    hint = (
+                        " The server is not healthy after the start. Run 'sudo ober status' and"
+                        " 'sudo ober logs' there to see why."
+                    )
                 console.print(
-                    f"[red]Stopped on {escape(node.ip)}[/red] (step: {escape(cmd[:50])}).{hint}"
+                    f"[red]Stopped on {escape(node.ip)}[/red] (step: {escape(step)}).{hint}"
                     " Fix the problem shown above and run the same command again; it is safe"
                     " to repeat."
                 )
