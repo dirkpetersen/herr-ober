@@ -22,7 +22,7 @@ from ober.commands.bootstrap import (
     _own_state_dir,
     el10_needs_haproxy_rpm,
 )
-from ober.config import OberConfig
+from ober.config import OberConfig, write_atomic
 from ober.system import (
     OSFamily,
     ServiceInfo,
@@ -150,6 +150,8 @@ def _rerender_units(config: OberConfig) -> None:
     if ServiceInfo.from_service_name(unit).is_enabled:
         # Adds the ober-http.service.wants link of a new [Install] section
         run_command(["systemctl", "enable", unit], check=False)
+    if config.ha_mode == "keepalived":
+        _rerender_keepalived(config)
     if changed:
         console.print(f"[yellow]Updated systemd units:[/yellow] {', '.join(changed)}")
         if "ober-http.service" in changed:
@@ -157,6 +159,37 @@ def _rerender_units(config: OberConfig) -> None:
                 "Run 'sudo ober restart --hard' once, in a maintenance window, "
                 "so HAProxy runs with the new unit."
             )
+
+
+def _rerender_keepalived(config: OberConfig) -> None:
+    """Write keepalived.conf from the new templates and reload; restore the old file on error.
+
+    So a plain upgrade brings nodes the new check script (EL10: the ober script, 0.6.4).
+    """
+    from ober.commands.config import _generate_keepalived_config
+
+    path = config.keepalived_config_path
+    old = path.read_text() if path.exists() else None
+    try:
+        _generate_keepalived_config(config)
+    except Exception as e:  # never stop the upgrade for this; 'ober apply' shows the details
+        console.print(f"[yellow]keepalived.conf not updated ({e}). Run 'sudo ober apply'.[/yellow]")
+        return
+    if old is None or path.read_text() == old:
+        return
+    if ServiceInfo.from_service_name("ober-ha").is_active:
+        check = run_command(["/usr/sbin/keepalived", "-t", "-f", str(path)], check=False)
+        reload = check.returncode == 0 and (
+            run_command(["systemctl", "reload", "ober-ha"], check=False).returncode == 0
+        )
+        if not reload:
+            write_atomic(path, old)
+            console.print(
+                "[yellow]The new keepalived.conf failed its check; the old one is back."
+                " Run 'sudo ober apply' to see why.[/yellow]"
+            )
+            return
+    console.print("[yellow]Updated keepalived.conf[/yellow] (new templates).")
 
 
 def _check_haproxy_update(system: SystemInfo) -> dict[str, Any]:

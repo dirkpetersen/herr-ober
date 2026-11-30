@@ -32,7 +32,7 @@ For host BIOS and kernel settings, a full VM config and a verification checklist
     reviewed script. `OBER_VERSION` makes the script install exactly that version.
 
     ```bash
-    V=0.6.3
+    V=0.6.4
     curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/v$V/install.sh" | sudo env OBER_VERSION=$V bash
     sudo ober bootstrap
     ```

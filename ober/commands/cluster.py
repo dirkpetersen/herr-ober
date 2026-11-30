@@ -6,7 +6,10 @@ read in-process) and adds the checks that one node cannot make alone: is every V
 announced by the right number of nodes, and do the nodes run the same config and versions.
 """
 
+import functools
 import json
+import os
+import re
 import shlex
 import socket
 import subprocess
@@ -40,10 +43,20 @@ def cluster_nodes(config: OberConfig) -> list[str]:
     return []
 
 
+@functools.cache
+def _local_addrs() -> frozenset[str]:
+    """IPv4 addresses on this host's NICs, VIPs included (not a bind test: nonlocal_bind is on)."""
+    try:
+        out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True)
+    except OSError:
+        return frozenset()
+    return frozenset(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", out.stdout))
+
+
 def _is_local(node: str, config: OberConfig) -> bool:
-    return node in {config.node_ip(), "localhost", "127.0.0.1", socket.gethostname()} or (
-        node == socket.getfqdn()
-    )
+    if node in {config.node_ip(), "localhost", "127.0.0.1", socket.gethostname()}:
+        return True
+    return node == socket.getfqdn() or node in _local_addrs()
 
 
 def _ssh(node: str, timeout: int) -> list[str]:
@@ -85,9 +98,12 @@ def run_on_other_nodes(ctx: click.Context, remote: str, stdin: str | None = None
         ctx.exit(1)
 
 
-def _remote_status(node: str, timeout: int) -> dict[str, Any]:
-    """Run ``ober --json status`` on ``node`` over SSH. Raises RuntimeError with the reason."""
-    cmd = [*_ssh(node, timeout), REMOTE_STATUS]
+def _remote_status(node: str, timeout: int, local: bool = False) -> dict[str, Any]:
+    """Run ``ober --json status`` on ``node`` over SSH (or here with sudo, when ``local``).
+
+    Raises RuntimeError with the reason.
+    """
+    cmd = ["sh", "-c", REMOTE_STATUS] if local else [*_ssh(node, timeout), REMOTE_STATUS]
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 15)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -108,10 +124,11 @@ def gather(config: OberConfig, nodes: list[str], timeout: int) -> dict[str, dict
     """Node -> its status dict, or ``{"error": text}`` when it could not be read."""
 
     def one(node: str) -> dict[str, Any]:
-        if _is_local(node, config):
+        local = _is_local(node, config)
+        if local and os.geteuid() == 0:
             return collect_status(*load_config_safe())
-        try:
-            return _remote_status(node, timeout)
+        try:  # not root here: the local status also needs sudo (runtime socket, certificate)
+            return _remote_status(node, timeout, local)
         except RuntimeError as e:
             return {"error": str(e)}
 

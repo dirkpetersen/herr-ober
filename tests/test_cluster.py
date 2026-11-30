@@ -101,11 +101,28 @@ def test_gather_reads_remote_and_reports_ssh_errors(temp_dir: Path) -> None:
         patch("ober.commands.cluster.subprocess.run", side_effect=fake_run),
         patch("ober.commands.cluster.collect_status", return_value=_node({"v": "BACKUP"})),
         patch("ober.commands.cluster.load_config_safe", return_value=(config, None)),
+        patch("ober.commands.cluster.os.geteuid", return_value=0),
     ):
         out = gather(config, ["10.0.0.1", "b", "c"], timeout=1)
     assert out["10.0.0.1"]["vips"][0]["vrrp_state"] == "BACKUP"  # local, no SSH
     assert out["b"]["vips"][0]["vrrp_state"] == "MASTER"
     assert out["c"] == {"error": "ssh: connect to host c: No route to host"}
+    # not root: this node's status also goes through sudo (no SSH)
+    with (
+        patch("ober.commands.cluster.subprocess.run", return_value=good) as run,
+        patch("ober.commands.cluster.os.geteuid", return_value=1000),
+    ):
+        assert gather(config, ["10.0.0.1"], timeout=1)["10.0.0.1"]["vips"]
+    assert run.call_args.args[0] == ["sh", "-c", "sudo -n ober --json status"]
+
+
+def test_vip_on_this_host_is_local(temp_dir: Path) -> None:
+    """A VIP that this node holds is this node (init must not SSH to itself)."""
+    from ober.commands.cluster import _is_local
+
+    config = OberConfig(install_path=temp_dir, local_ip="10.0.0.1")
+    with patch("ober.commands.cluster._local_addrs", return_value=frozenset({"10.0.0.100"})):
+        assert _is_local("10.0.0.100", config) and not _is_local("10.0.0.101", config)
 
 
 def test_cli_exit_code_and_json(temp_dir: Path) -> None:

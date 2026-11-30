@@ -1590,6 +1590,17 @@ def sync_bfd_unit(config: OberConfig, changed: bool = False) -> None:
         run_command(["systemctl", "restart" if changed else "start", "ober-bfd"], check=False)
 
 
+def _ober_script() -> str:
+    """The venv's ``ober`` script, for keepalived to run.
+
+    keepalived 2.2 (EL10) resolves symlinks in script paths when script security is on. A venv
+    python is a symlink to the system python, which then runs without the venv and finds no
+    ober module. The ``ober`` script is a file whose shebang keeps the venv python path.
+    """
+    script = Path(sys.executable).parent / "ober"
+    return str(script) if script.is_file() else f"{sys.executable} -m ober.cli"
+
+
 def _generate_keepalived_config(config: OberConfig) -> None:
     """Generate keepalived configuration file."""
     from ober.system import SystemInfo
@@ -1626,10 +1637,9 @@ def _generate_keepalived_config(config: OberConfig) -> None:
         "",
         "# Health check script (Python entry point, exit 0 = healthy)",
         "vrrp_script chk_haproxy {",
-        f'    script "{sys.executable} -m ober.commands.health --once --timeout 1'
-        f' --port {config.stats_port}"',
+        f'    script "{_ober_script()} health --once --timeout 1 --port {config.stats_port}"',
         "    interval 2",
-        "    timeout 3",
+        "    timeout 5  # the first start of the ober script can be slow (lab: t4g)",
         "    weight -50  # Reduce priority by 50 if health check fails",
         "    fall 2      # Require 2 failures before marking down",
         "    rise 15     # 30 s healthy before the priority comes back (no flapping)",
@@ -1661,10 +1671,7 @@ def _generate_keepalived_config(config: OberConfig) -> None:
                 "",
             ]
         )
-    notify = (
-        f"{sys.executable} -m ober.commands.maintenance vrrp-notify"
-        f" --state-file {config.vrrp_state_path}"
-    )
+    notify = f"{_ober_script()} maintenance vrrp-notify --state-file {config.vrrp_state_path}"
 
     # Generate one vrrp_instance per VIP
     router_ids = vrrp_router_ids([_vip_host(v.address) for v in config.vips])

@@ -142,6 +142,8 @@ echo "======================"
 ober --version
 echo ""
 echo "Next steps:"
+echo "  New cluster: run 'ober cluster init' or 'sudo ober config' (it asks a few questions)."
+echo "  Or set up this node by hand:"
 echo "  1. Run 'sudo ober bootstrap' to set up HAProxy and ExaBGP"
 echo "  2. Run 'sudo ober config' to configure your cluster"
 echo "  3. Run 'sudo ober doctor' to verify prerequisites"

@@ -309,6 +309,11 @@ def _public_key() -> str:
     return keys[0].read_text().strip() if keys else ""
 
 
+def _forget_host_key(ip: str) -> None:
+    """A VIP moves between servers: a saved host key for it would later look like an attack."""
+    subprocess.run(["ssh-keygen", "-R", ip], capture_output=True, check=False)
+
+
 def _probe(ips: list[str], config: OberConfig) -> list[Host]:
     with ThreadPoolExecutor(max_workers=min(16, len(ips))) as pool:
         return list(pool.map(lambda ip: parse_probe(ip, *_run_on(ip, config, PROBE)), ips))
@@ -383,6 +388,8 @@ def run_init(
         return False
     hosts = found_hosts
     nodes, floating, errors = classify(hosts)
+    for ip in floating:
+        _forget_host_key(ip)
     held = {a for h in nodes for _, a, _ in h.addrs}
     for ip in floating:
         if ip in held or not nodes:

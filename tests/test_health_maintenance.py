@@ -168,7 +168,11 @@ class TestKeepalivedChecks:
     def test_python_check_track_file_and_notify(self, temp_dir: Path) -> None:
         content = self._generate(temp_dir)
         assert "curl" not in content
-        assert f"{sys.executable} -m ober.commands.health --once --timeout 1 --port 8404" in content
+        # the venv's ober script, not its python: keepalived 2.2 resolves the python symlink
+        ober = Path(sys.executable).parent / "ober"
+        assert ober.is_file()
+        assert f'script "{ober} health --once --timeout 1 --port 8404"' in content
+        assert f'"{ober} maintenance vrrp-notify --state-file' in content
         assert f'file "{temp_dir}/var/run/maintenance"' in content
         assert "track_file {\n        ober_maintenance\n    }" in content
         assert f"vrrp-notify --state-file {temp_dir}/var/run/vrrp-state.json" in content
