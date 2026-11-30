@@ -383,6 +383,8 @@ def run_init(
         return False
     hosts = found_hosts
     nodes, floating, errors = classify(hosts)
+    for ip in floating:  # a VIP moves between servers: a saved host key would look like an attack
+        subprocess.run(["ssh-keygen", "-R", ip], capture_output=True, check=False)
     held = {a for h in nodes for _, a, _ in h.addrs}
     for ip in floating:
         if ip in held or not nodes:
