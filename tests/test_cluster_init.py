@@ -124,6 +124,39 @@ def test_run_init_reuses_node_cert_and_runs_steps(tmp_path: Path) -> None:
     assert local == "local_ip: 10.0.0.12\n"
 
 
+@pytest.mark.skipif(not shutil.which("openssl"), reason="openssl not installed")
+def test_run_init_self_signed_cert_and_dns_records() -> None:
+    """No cert anywhere plus --name: a self-signed cert for the name; DNS records at the end."""
+    probes = {
+        "10.0.0.11": probe_out("a", [("eth0", "10.0.0.11/24")], ober=False),
+        "10.0.0.12": probe_out("b", [("eth0", "10.0.0.12/24")], ober=False),
+    }
+    ips = ["10.0.0.11", "10.0.0.12", "10.0.0.100"]
+    written: list[str] = []
+
+    def run_on(ip: str, _cfg: object, cmd: str, **kw: object):
+        if cmd == ci.PROBE:
+            return (0, probes[ip]) if ip in probes else (255, "No route to host")
+        if cmd.startswith("curl"):
+            return 0, "403 rc=0"
+        if "server.pem" in cmd:
+            written.append(str(kw["stdin"]))
+        return (1, "") if "--json status" in cmd else (0, "")
+
+    with (
+        patch.object(ci, "_run_on", side_effect=run_on),
+        patch.object(ci.click, "echo") as echo,
+    ):
+        assert not ci.run_init(ips, ["s3.example.com"], None, [], True)
+        assert ci.run_init(ips, ["s3.example.com"], None, [], True, ["S3.Example.org"])
+    assert ci.cert_hostnames(written[0]) == ["s3.example.org"]
+    assert "PRIVATE KEY" in written[0]
+    printed = [c.args[0] for c in echo.call_args_list]
+    assert "  s3.example.org  A  10.0.0.100" in printed
+    assert "  *.s3.example.org  A  10.0.0.100" in printed
+    assert "OBER_VERSION=" in ci.INSTALL
+
+
 def test_run_init_refuses_ip_in_use() -> None:
     """A floating IP that answers ping is in use: nothing is changed."""
     probes = {

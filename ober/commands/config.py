@@ -317,7 +317,8 @@ def _quick_setup() -> bool:
         )
     )
     cert = inquirer.text(
-        message="Certificate file with its private key (Enter = the one the servers have)",
+        message="Certificate file with its private key (Enter = the one the servers have,"
+        " or make a temporary one)",
         validate=_file_or_empty,
     ).strip()
     allow: list[str] = []

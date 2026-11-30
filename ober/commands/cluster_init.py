@@ -60,9 +60,10 @@ HEALTH_WAIT = (
 INSTALL = (
     "f=$(mktemp) && curl -fsSL -o $f"
     " https://raw.githubusercontent.com/dirkpetersen/herr-ober/v{v}/install.sh"
-    " && sudo -n bash $f; rc=$?; rm -f $f; exit $rc"
+    " && sudo -n env OBER_VERSION={v} bash $f; rc=$?; rm -f $f; exit $rc"
 )
 _ADDR_RE = re.compile(r"^\d+:\s+(\S+)\s+inet\s+(\d+\.\d+\.\d+\.\d+)/(\d+)", re.M)
+_NAME_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 _ROUTE_RE = re.compile(r"\bdev\s+(\S+).*?\bsrc\s+(\S+)")
 
 
@@ -173,6 +174,25 @@ def cert_hostnames(text: str) -> list[str]:
         os.unlink(tmp)
     names = [v.lower() for k, v in info.get("subjectAltName", ()) if k == "DNS"]
     return [n for n in dict.fromkeys(names) if not n.startswith("*.")]
+
+
+def self_signed(names: list[str]) -> str:
+    """A PEM (EC key plus a self-signed cert for each name and ``*.name``) made with openssl."""
+    sans = ",".join(f"DNS:{n},DNS:*.{n}" for n in names)
+    with tempfile.TemporaryDirectory() as tmp:
+        key, crt = f"{tmp}/key.pem", f"{tmp}/crt.pem"
+        subprocess.run(
+            ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+             "-nodes", "-days", "825", "-subj", f"/CN={names[0]}",
+             "-addext", f"subjectAltName={sans}", "-keyout", key, "-out", crt],
+            check=True, capture_output=True,
+        )  # fmt: skip
+        return Path(crt).read_text() + Path(key).read_text()
+
+
+def dns_records(hostnames: list[str], floating: list[str]) -> list[str]:
+    """The A records clients need: each S3 name and its bucket names on every floating IP."""
+    return [f"{n}  A  {ip}" for h in hostnames for n in (h, f"*.{h}") for ip in floating]
 
 
 def build_config(
@@ -330,7 +350,12 @@ def _probe_with_keys(ips: list[str], config: OberConfig, ask: bool) -> list[Host
 
 
 def run_init(
-    ips: list[str], backend_specs: list[str], cert_text: str | None, allow: list[str], yes: bool
+    ips: list[str],
+    backend_specs: list[str],
+    cert_text: str | None,
+    allow: list[str],
+    yes: bool,
+    names: list[str] | None = None,
 ) -> bool:
     """Set up the cluster. Returns False on any error (already printed)."""
     config = OberConfig.load()
@@ -393,14 +418,49 @@ def run_init(
     cert_path = f"{install}/etc/certs/server.pem"
     if cert_text is None:
         found = _existing_cert(nodes, config)
-        if not found:
+        if found:
+            cert_path, cert_text = found
+            console.print(f"Using the certificate the nodes have: {escape(cert_path)}")
+        else:
+            if not names and ask:
+                console.print(
+                    "No server has a certificate yet. Ober can make a temporary one now"
+                    " (self-signed: clients warn about it until you install a real one)."
+                )
+                names = (
+                    click.prompt(
+                        "S3 name clients use (example: s3.example.org), or Enter to stop",
+                        default="",
+                        show_default=False,
+                    )
+                    .replace(",", " ")
+                    .split()
+                )
+            if not names:
+                console.print(
+                    "[red]Error:[/red] No server has a certificate yet. Give the file with the"
+                    " certificate and its private key (--cert FILE.pem), or the S3 name"
+                    " (--name s3.example.org) for a temporary self-signed one."
+                )
+                return False
+            names = [n.lower() for n in names]
+            bad = [n for n in names if not _NAME_RE.match(n)]
+            if bad:
+                console.print(
+                    f"[red]Error:[/red] {escape(bad[0])} is not a name like s3.example.org"
+                )
+                return False
+            try:
+                cert_text = self_signed(names)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                console.print(f"[red]Error:[/red] openssl could not make the certificate: {exc}")
+                return False
             console.print(
-                "[red]Error:[/red] No server has a certificate yet. Give the file with the"
-                " certificate and its private key: --cert FILE.pem"
+                f"[yellow]Made a self-signed certificate for {', '.join(names)}.[/yellow]"
+                " Clients do not trust it. To install a real one later, on one server run:"
+                " sudo ober cert install --all-nodes FILE.pem (deploy/lego in the ober"
+                " repository renews a free Let's Encrypt certificate automatically)."
             )
-            return False
-        cert_path, cert_text = found
-        console.print(f"Using the certificate the nodes have: {escape(cert_path)}")
     hostnames = cert_hostnames(cert_text)
     cert_errors, cert_warnings = check_pem(cert_text, hostnames)
     for w in cert_warnings:
@@ -485,6 +545,14 @@ def run_init(
                     console.print(f"Already set up: {', '.join(h.ip for h in nodes[:done])}")
                 return False
     console.print("[green]Cluster set up.[/green] Check: ober cluster status")
+    records = dns_records(hostnames, floating)
+    if records:
+        console.print(
+            "Last step: in your DNS, add these records, so that clients find the floating"
+            " IPs (the *. records are for bucket names in the address):"
+        )
+        for line in records:
+            click.echo(f"  {line}")
     return True
 
 
@@ -498,6 +566,9 @@ def run_init(
     help="S3 endpoint host[:port] or https://host (repeat for more). Port 443 uses TLS.",
 )
 @click.option("--cert", type=click.File("r"), help="PEM (cert plus key). Default: the nodes' one.")
+@click.option(
+    "--name", "names", multiple=True, help="S3 name for a self-signed cert when none exists."
+)
 @click.option("--allow", multiple=True, help="Client CIDR allowed on public VIPs (repeat).")
 @click.option("-y", "--yes", is_flag=True, help="Do not ask for confirmation.")
 @click.pass_context
@@ -506,10 +577,11 @@ def init(
     ips: tuple[str, ...],
     backends: tuple[str, ...],
     cert: Any,
+    names: tuple[str, ...],
     allow: tuple[str, ...],
     yes: bool,
 ) -> None:
     """Set up a keepalived cluster from node IPs plus floating IPs (found over SSH)."""
     text = cert.read() if cert else None
-    if not run_init(list(dict.fromkeys(ips)), list(backends), text, list(allow), yes):
+    if not run_init(list(dict.fromkeys(ips)), list(backends), text, list(allow), yes, list(names)):
         ctx.exit(1)
