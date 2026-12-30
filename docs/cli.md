@@ -177,7 +177,7 @@ failure and leaves that node in maintenance.
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--nodes` | `nodes` in `ober.yaml` | Comma-separated nodes |
-| `--command` | `PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober` | Package upgrade command, run as root |
+| `--command` | `PATH=$PATH:/usr/local/bin PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober` | Package upgrade command, run as root |
 | `--timeout` | `300` | Seconds to wait for the drain and for cluster OK |
 | `--dry-run` | | Show the steps, change nothing |
 | `-y`, `--yes` | | Do not ask for confirmation |

@@ -152,7 +152,7 @@
         "description": "A single S3 access key was used from more than 20 distinct client IPs in one summary window (credential sharing or leak).",
         "severity": "Medium",
         "enabled": true,
-        "query": "OberKeySummary_CL\n| where ingestion_time() between (ago(5m) .. now())\n| where isnotempty(access_key) and access_key !in (\\\"(heartbeat)\\\", \\\"(failed-keys)\\\", \\\"(overflow)\\\") and distinct_ips > 20\n| extend rule = \"key_many_ips\", node = tostring(nodes[0])\n| project TimeGenerated, access_key, distinct_ips, requests, auth_failures, internet_requests, window_s, nodes, node, rule",
+        "query": "OberKeySummary_CL\n| where ingestion_time() between (ago(5m) .. now())\n| where isnotempty(access_key) and access_key !in (\"(heartbeat)\", \"(failed-keys)\", \"(overflow)\") and distinct_ips > 20\n| extend rule = \"key_many_ips\", node = tostring(nodes[0])\n| project TimeGenerated, access_key, distinct_ips, requests, auth_failures, internet_requests, window_s, nodes, node, rule",
         "queryFrequency": "PT5M",
         "queryPeriod": "PT1H",
         "triggerOperator": "GreaterThan",

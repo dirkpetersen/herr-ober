@@ -243,7 +243,7 @@ def test_cluster_upgrade_runs_runbook_this_node_last(temp_dir: Path) -> None:
     steps = [cmd for node, cmd in ran if node == "b"]
     assert steps == [
         "sudo -n ober maintenance on",
-        "sudo -n sh -c 'PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober'",
+        "sudo -n sh -c 'PATH=$PATH:/usr/local/bin PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober'",
         "sudo -n ober upgrade -y",
         "sudo -n ober restart --hard",  # always in BGP mode
         "sudo -n ober doctor",

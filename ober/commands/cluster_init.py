@@ -111,7 +111,8 @@ def parse_probe(ip: str, rc: int, out: str) -> Host:
         machine_id=parts[0].strip(),
         addrs=[(d, a, int(p)) for d, a, p in _ADDR_RE.findall(parts[1])],
         has_ober=bool(parts[2].strip()),
-        install_path=parts[3].strip(),
+        # stderr follows stdout here, so take only a path (not an SSH or shell warning)
+        install_path=next((x for x in parts[3].splitlines() if x.startswith("/")), ""),
     )
 
 
@@ -210,8 +211,12 @@ def build_config(
         "nodes": nodes,
         "keepalived": {"peers": nodes},
         "vips": [
-            {"address": ip, "exposure": "internet" if ip in internet else "internal"}
-            for ip in floating
+            {
+                "address": ip,
+                "exposure": "internet" if ip in internet else "internal",
+                "owner": nodes[i % len(nodes)],  # the md5 rule can give one node two VIPs
+            }
+            for i, ip in enumerate(floating)
         ],
         "backends": [
             {
@@ -341,7 +346,7 @@ def _probe_with_keys(ips: list[str], config: OberConfig, ask: bool) -> list[Host
             " on this server yet.[/yellow] Log in to each of them once and run:"
         )
         click.echo(
-            f"  sudo mkdir -p -m 700 ~{user}/.ssh && echo '{key}'"
+            f"  sudo install -d -m 700 -o {user} -g $(id -gn {user}) ~{user}/.ssh && echo '{key}'"
             f" | sudo tee -a ~{user}/.ssh/authorized_keys"
         )
         console.print(
@@ -498,9 +503,11 @@ def run_init(
         console.print(f"[bold]== {node.ip}[/bold]")
         etc = shlex.quote(f"{install}/etc")
         steps: list[tuple[str, str, str | None]] = []
-        if not node.has_ober:
-            steps.append(("install ober", INSTALL.format(v=__version__), None))
-            steps.append(("check the ober version", VERSION_CHECK.format(v=__version__), None))
+        # Also on a repeat: an earlier run may have left an older ober on this server
+        check = VERSION_CHECK.format(v=__version__)
+        install_cmd = INSTALL.format(v=__version__)
+        steps.append(("install ober", f"({check}) >/dev/null 2>&1 || ({install_cmd})", None))
+        steps.append(("check the ober version", check, None))
         if not node.install_path:
             steps.append(("bootstrap", f"sudo -n ober bootstrap -y {shlex.quote(install)}", None))
         cert_q = shlex.quote(cert_path)

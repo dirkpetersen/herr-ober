@@ -46,7 +46,7 @@ For host BIOS and kernel settings, a full VM config and a verification checklist
 [releases](https://github.com/dirkpetersen/herr-ober/releases)), not `main`, so you run a
 reviewed script. `OBER_VERSION` makes the script install exactly that version.
 ```bash
-V=0.6.4
+V=0.6.5
 curl -fsSL "https://raw.githubusercontent.com/dirkpetersen/herr-ober/v$V/install.sh" | sudo env OBER_VERSION=$V bash
 sudo ober bootstrap
 ```
@@ -349,7 +349,7 @@ steps by hand, on each node:
 1. `sudo ober cluster status` must exit 0 (OK) before you start.
 2. `sudo ober maintenance on`. Wait until `sudo ober maintenance status` shows no announced
    routes (BGP) or no MASTER state (keepalived), so the traffic has moved to the other nodes.
-3. As root: `PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober` (or
+3. As root: `PATH=$PATH:/usr/local/bin PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober` (or
    `pip install -U herr-ober` in the venv).
 4. `sudo ober upgrade` (`-y` installs without asking). It re-renders the systemd units and offers HAProxy and ExaBGP updates.
    If it says `ober-http.service` changed, or it installed a new ExaBGP, run

@@ -50,17 +50,40 @@ def read_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def record_vrrp_state(state_file: Path, kind: str, name: str, state: str) -> None:
+def _start_order() -> list[Any]:
+    """[boot ID, start time, PID] of this process: the order in which keepalived ran the hooks."""
+    try:
+        boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        start = int(Path("/proc/self/stat").read_text().rpartition(")")[2].split()[19])
+    except (OSError, ValueError, IndexError):
+        return []
+    return [boot, start, os.getpid()]
+
+
+def record_vrrp_state(
+    state_file: Path, kind: str, name: str, state: str, order: list[Any] | None = None
+) -> None:
     """Store the VRRP state of one instance (keepalived notify hook).
 
     STOP and DELETED remove the instance. Groups are ignored. A lock file serializes
-    concurrent hooks, because keepalived can run one per instance at the same time.
+    concurrent hooks, because keepalived can run one per instance at the same time. The lock
+    file also holds the ``order`` of the last hook per instance: MASTER and BACKUP can come
+    1 ms apart, and the older hook must not write last (lab: "MASTER but VIP absent").
     """
     if kind != "INSTANCE":
         return
     state_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(state_file.with_suffix(".lock"), "w") as lock:
+    lock_file = state_file.with_suffix(".lock")
+    # not mode "a": the herr_ober SELinux module gives keepalived_t no append permission
+    with os.fdopen(os.open(lock_file, os.O_RDWR | os.O_CREAT, 0o644), "r+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        seen = read_json(lock_file)
+        last = seen.get(name)
+        if order and last and last[0] == order[0] and last[1:] > order[1:]:
+            return
+        if order:
+            lock.truncate(0)
+            lock.write(json.dumps({**seen, name: order}))
         data = read_json(state_file)
         if state in VRRP_STATES:
             data[name] = state
@@ -136,7 +159,7 @@ def vrrp_notify(
 ) -> None:
     """Keepalived notify hook: KIND NAME STATE PRIORITY are added by keepalived."""
     os.umask(0o022)  # keepalived runs scripts with umask 0177, which gives dirs without +x
-    record_vrrp_state(state_file, kind, name, state)
+    record_vrrp_state(state_file, kind, name, state, _start_order())
 
 
 # keepalived runs: <venv>/bin/python -m ober.commands.maintenance vrrp-notify ...

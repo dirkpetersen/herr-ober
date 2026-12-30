@@ -20,6 +20,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn
 from ober import config as ober_config
 from ober.config import OberConfig
 from ober.system import (
+    PACKAGE_TIMEOUT,
     OSFamily,
     SystemInfo,
     check_command_exists,
@@ -301,7 +302,6 @@ def bootstrap(ctx: click.Context, path: str | None, yes: bool, firewall: bool) -
         # Step 1: Create directories
         task = progress.add_task("Creating directories...", total=None)
         config.ensure_directories()
-        _write_install_pointer(install_path)
         progress.update(task, completed=True, description="[green]Created directories[/green]")
 
         # Step 2: Apply kernel tuning
@@ -349,6 +349,8 @@ def bootstrap(ctx: click.Context, path: str | None, yes: bool, firewall: bool) -
         task = progress.add_task("Configuring watchdog...", total=None)
         _configure_watchdog()
         progress.update(task, completed=True, description="[green]Configured watchdog[/green]")
+        # Last: cluster init skips the bootstrap when the pointer exists, so a failure must not leave it
+        _write_install_pointer(install_path)
 
         # Step 8: Host firewall, only when asked for
         if firewall:
@@ -403,7 +405,9 @@ def _install_packages(system: SystemInfo) -> None:
         # HAProxy 3.4 PPA on Ubuntu 26.04+ (OpenSSL build); is_supported refuses older releases.
         ppa = "ppa:vbernat/haproxy-3.4"
         if "ubuntu" in system.os_name.lower():
-            added = run_command(["add-apt-repository", "-y", ppa], check=False)
+            added = run_command(
+                ["add-apt-repository", "-y", ppa], check=False, timeout=PACKAGE_TIMEOUT
+            )
             if added.returncode != 0:  # e.g. no PPA build yet for a new Ubuntu release
                 console.print(
                     f"[yellow]Warning:[/yellow] cannot add {ppa}, using the "
@@ -412,10 +416,13 @@ def _install_packages(system: SystemInfo) -> None:
             else:
                 arch = run_command(["dpkg", "--print-architecture"], check=False).stdout.strip()
                 _pin_ppa_arch(arch, Path("/etc/apt/sources.list.d"))
-        run_command(["apt-get", "update"], check=False)
+        run_command(["apt-get", "update"], check=False, timeout=PACKAGE_TIMEOUT)
         # iputils-ping: the optional keepalived chk_gateway script runs /usr/bin/ping.
         # frr: bfdd for BFD in BGP mode (ober-bfd); the distro frr.service stays off
-        run_command(["apt-get", "install", "-y", "haproxy", "keepalived", "iputils-ping", "frr"])
+        run_command(
+            ["apt-get", "install", "-y", "haproxy", "keepalived", "iputils-ping", "frr"],
+            timeout=PACKAGE_TIMEOUT,
+        )
     elif system.os_family == OSFamily.RHEL:
         # Amazon Linux 2027: name the AWS-LC build (its "haproxy" may pull haproxy-ossl), and it
         # has no frr package, so no BFD there.
@@ -432,7 +439,8 @@ def _install_packages(system: SystemInfo) -> None:
                 "iputils",
                 "policycoreutils-python-utils",
                 "checkpolicy",  # checkmodule builds the herr_ober SELinux module
-            ]
+            ],
+            timeout=PACKAGE_TIMEOUT,
         )
         if haproxy.endswith(".rpm"):
             shutil.rmtree(Path(haproxy).parent, ignore_errors=True)
@@ -609,10 +617,12 @@ def _install_exabgp(venv_path: Path) -> None:
     # pipx venvs don't include pip by default, so use python -m pip
     # which works whether pip is installed as a standalone or as a module
     if pip_path.exists():
-        run_command([str(pip_path), "install", EXABGP_SPEC])
+        run_command([str(pip_path), "install", EXABGP_SPEC], timeout=PACKAGE_TIMEOUT)
     else:
         # Use python -m pip (works in pipx venvs)
-        run_command([str(python_path), "-m", "pip", "install", EXABGP_SPEC])
+        run_command(
+            [str(python_path), "-m", "pip", "install", EXABGP_SPEC], timeout=PACKAGE_TIMEOUT
+        )
 
 
 def _is_under_home(path: Path) -> bool:

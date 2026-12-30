@@ -468,3 +468,10 @@ def test_build_sinks_one_good_one_bad(tmp_path: Path) -> None:
     cfg.mde = mde_cfg(action="Nonsense")
     sinks = build_sinks(cfg, {"SENTINEL_CLIENT_SECRET": "a", "MDE_CLIENT_SECRET": "b"})
     assert [type(s).__name__ for s in sinks] == ["SentinelSink"]
+
+
+def test_sentinel_rule_queries_have_no_escaped_quotes() -> None:
+    """A quote escaped twice in the JSON gives a KQL syntax error at deployment."""
+    path = Path(__file__).parents[1] / "deploy" / "sentinel" / "analytics-rules.json"
+    json.loads(path.read_text())
+    assert '\\\\\\"' not in path.read_text()
