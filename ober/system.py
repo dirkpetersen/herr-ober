@@ -287,6 +287,9 @@ def get_keepalived_version() -> str | None:
     return None
 
 
+PACKAGE_TIMEOUT = 600  # apt, dnf and pip on a slow mirror; a kill halfway breaks dpkg
+
+
 def run_command(
     cmd: list[str],
     check: bool = True,
@@ -308,10 +311,14 @@ def run_command(
         subprocess.CalledProcessError: If check=True and command fails.
         subprocess.TimeoutExpired: If command times out.
     """
-    return subprocess.run(
-        cmd,
-        check=check,
-        capture_output=capture,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        return subprocess.run(
+            cmd,
+            check=check,
+            capture_output=capture,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.CalledProcessError as e:  # its text has no output: show the reason
+        print(((e.stdout or "") + (e.stderr or ""))[-2000:], file=sys.stderr)
+        raise

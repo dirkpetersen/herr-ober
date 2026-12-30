@@ -139,6 +139,13 @@ class TestVrrpNotify:
         record_vrrp_state(state, "INSTANCE", "VI_2", "BACKUP")
         record_vrrp_state(state, "GROUP", "G1", "FAULT")
         assert json.loads(state.read_text()) == {"VI_1": "MASTER", "VI_2": "BACKUP"}
+        # an older hook that gets the lock last changes nothing; after a reboot order restarts
+        record_vrrp_state(state, "INSTANCE", "VI_2", "BACKUP", ["boot1", 500, 12])
+        record_vrrp_state(state, "INSTANCE", "VI_2", "MASTER", ["boot1", 500, 11])
+        assert json.loads(state.read_text())["VI_2"] == "BACKUP"
+        record_vrrp_state(state, "INSTANCE", "VI_2", "MASTER", ["boot2", 20, 9])
+        assert json.loads(state.read_text())["VI_2"] == "MASTER"
+        record_vrrp_state(state, "INSTANCE", "VI_2", "BACKUP", ["boot2", 20, 10])
         record_vrrp_state(state, "INSTANCE", "VI_1", "STOP")
         assert json.loads(state.read_text()) == {"VI_2": "BACKUP"}
 

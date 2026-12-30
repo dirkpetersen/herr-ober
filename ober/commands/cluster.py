@@ -31,7 +31,8 @@ from ober.config import PER_NODE_KEYS, OberConfig
 console = Console()
 
 REMOTE_STATUS = "sudo -n ober --json status"
-PIPX_UPGRADE = "PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober"
+# PATH: EL10 sudo leaves /usr/local/bin out of secure_path, where install.sh puts pipx
+PIPX_UPGRADE = "PATH=$PATH:/usr/local/bin PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx upgrade herr-ober"
 
 
 def cluster_nodes(config: OberConfig) -> list[str]:
@@ -67,6 +68,8 @@ def _ssh(node: str, timeout: int) -> list[str]:
         "BatchMode=yes",
         "-o",
         "StrictHostKeyChecking=accept-new",
+        "-o",
+        "LogLevel=ERROR",  # no "Permanently added" or login banner in the output we parse
         "-o",
         f"ConnectTimeout={timeout}",
         "--",

@@ -24,6 +24,7 @@ from ober.commands.bootstrap import (
 )
 from ober.config import OberConfig, write_atomic
 from ober.system import (
+    PACKAGE_TIMEOUT,
     OSFamily,
     ServiceInfo,
     SystemInfo,
@@ -294,13 +295,16 @@ def _check_exabgp_update(config: OberConfig) -> dict[str, Any]:
 def _upgrade_haproxy(system: SystemInfo) -> None:
     """Upgrade HAProxy using the system package manager."""
     if system.os_family == OSFamily.DEBIAN:
-        run_command(["apt-get", "update"], check=False)
-        run_command(["apt-get", "install", "-y", "haproxy"])
+        run_command(["apt-get", "update"], check=False, timeout=PACKAGE_TIMEOUT)
+        run_command(["apt-get", "install", "-y", "haproxy"], timeout=PACKAGE_TIMEOUT)
         console.print("[green]HAProxy upgraded[/green]")
 
     elif system.os_family == OSFamily.RHEL:
         rpm = _el10_haproxy_rpm(system)
-        run_command(["dnf", "install", "-y", rpm] if rpm else ["dnf", "upgrade", "-y", "haproxy"])
+        run_command(
+            ["dnf", "install", "-y", rpm] if rpm else ["dnf", "upgrade", "-y", "haproxy"],
+            timeout=PACKAGE_TIMEOUT,
+        )
         if rpm:
             shutil.rmtree(Path(rpm).parent, ignore_errors=True)
         console.print("[green]HAProxy upgraded[/green]")
@@ -333,5 +337,5 @@ def _upgrade_exabgp(config: OberConfig) -> None:
     if pip is None:
         console.print("[yellow]ExaBGP venv not found, skipping[/yellow]")
         return
-    run_command([*pip, "install", "--upgrade", EXABGP_SPEC])
+    run_command([*pip, "install", "--upgrade", EXABGP_SPEC], timeout=PACKAGE_TIMEOUT)
     console.print("[green]ExaBGP upgraded[/green]")

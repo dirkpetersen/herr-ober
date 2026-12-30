@@ -26,7 +26,8 @@ def normalize_target(target: str) -> str:
         ValueError: if the target is not an IP/CIDR, or the network is too broad.
     """
     text = target.strip()
-    if not text or len(text) > 64:
+    # "%": ipaddress accepts any text as IPv6 scope ID, and targets go to the HAProxy admin socket
+    if not text or len(text) > 64 or "%" in text:
         raise ValueError("invalid target")
     if "/" in text:
         net = ipaddress.ip_network(text, strict=False)
@@ -151,7 +152,7 @@ class BlockList:
         until proxies sync, which must not count as a repeat offense).
         """
         try:
-            target = str(ipaddress.ip_address(finding.client_ip.strip()))
+            target = normalize_target(str(ipaddress.ip_address(finding.client_ip.strip())))
         except ValueError:
             return None
         with self._lock:

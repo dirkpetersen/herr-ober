@@ -2,6 +2,9 @@
 
 import json
 
+import pytest
+
+from ober.watch.blocklist import normalize_target
 from ober.watch.parser import LogParser, parse_datagram
 from tests.watch_util import line_dict, syslog_line
 
@@ -101,3 +104,12 @@ def test_logparser_counts_forged_ip_as_malformed() -> None:
     p = LogParser(clock=lambda: NOW)
     assert p.parse(syslog_line(client_ip="10.0.0.0/8")) is None
     assert p.malformed == 1
+
+
+def test_scope_id_cannot_carry_haproxy_commands() -> None:
+    """ipaddress accepts any text after "%"; block targets reach the HAProxy admin socket."""
+    bad = "2001:db8::1%;disable frontend s3_internet"
+    assert parse_datagram(syslog_line(client_ip=bad), now=NOW) is None
+    for target in (bad, "fe80::1%eth0", "fe80::1%x/128"):
+        with pytest.raises(ValueError):
+            normalize_target(target)

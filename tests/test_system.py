@@ -213,6 +213,12 @@ class TestUtilityFunctions:
             result = run_command(["echo", "test"])
             assert result.returncode == 0
 
+    def test_run_command_failure_shows_the_output(self, capfd: pytest.CaptureFixture[str]) -> None:
+        """The text of CalledProcessError does not have the reason."""
+        with pytest.raises(subprocess.CalledProcessError):
+            run_command(["sh", "-c", "echo mirror down >&2; exit 1"])
+        assert "mirror down" in capfd.readouterr().err
+
     def test_run_command_failure(self) -> None:
         """Test run_command with failing command."""
         with (

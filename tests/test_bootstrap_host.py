@@ -134,6 +134,21 @@ def test_bootstrap_firewall_is_opt_in(temp_dir: Path, flag: bool) -> None:
     assert firewall.called is flag
 
 
+def test_failed_bootstrap_leaves_no_install_pointer(temp_dir: Path) -> None:
+    """cluster init skips the bootstrap when the pointer exists, so a repeat must not see one."""
+    from ober import config as ober_config
+
+    obj = MagicMock(system=MagicMock(is_supported=True, is_root=True))
+    with (
+        patch.object(bs, "_apply_kernel_tuning"),
+        patch.object(bs, "_install_packages", side_effect=RuntimeError("mirror down")),
+        patch.object(bs, "_get_current_venv_path", return_value=None),
+    ):
+        result = CliRunner().invoke(bs.bootstrap, [str(temp_dir / "ober"), "-y"], obj=obj)
+    assert result.exit_code != 0
+    assert not ober_config.INSTALL_POINTER_PATH.exists()
+
+
 def test_conntrack_sysctls() -> None:
     assert "net.netfilter.nf_conntrack_max = 1048576" in bs.KERNEL_TUNING
     assert "nf_conntrack_tcp_timeout_time_wait" in bs.KERNEL_TUNING

@@ -111,13 +111,15 @@ def test_run_init_reuses_node_cert_and_runs_steps(tmp_path: Path) -> None:
     n2 = [cmd for ip, cmd in steps if ip == "10.0.0.12"]
     assert any("install.sh" in c for c in n2)
     assert "sudo -n ober bootstrap -y /opt/herr-ober" in n2
-    assert not any("install.sh" in c for ip, c in steps if ip == "10.0.0.11")
+    # a server that has ober installs only when its version is too old (a failed earlier run)
+    n1 = next(c for ip, c in steps if ip == "10.0.0.11" and "install.sh" in c)
+    assert n1.startswith("(v=$(ober --version") and " || (" in n1
     assert n2[-2:] == ["sudo -n ober start", ci.HEALTH_WAIT]
     assert any(c.startswith("v=$(ober --version") for c in n2)  # fresh install: version check
     shared = next(s for ip, c, s in calls if ip == "10.0.0.12" and "ober apply" in c)
     assert shared is not None
     data = yaml.safe_load(shared)
-    assert data["vips"] == [{"address": "10.0.0.100", "exposure": "internal"}]
+    assert data["vips"] == [{"address": "10.0.0.100", "exposure": "internal", "owner": "10.0.0.11"}]
     assert data["certs"]["path"] == "/opt/herr-ober/etc/certs/old.pem"
     assert data["security"]["s3_hostnames"] == ["s3.example.com"]
     local = next(s for ip, c, s in calls if ip == "10.0.0.12" and "ober.local.yaml" in c)
@@ -210,6 +212,23 @@ def test_ssh_problems_are_explained() -> None:
         assert ci._probe_with_keys(["10.0.0.12"], None, ask=False) is None  # type: ignore[arg-type]
     assert "ssh-ed25519 AAAA root@n1" in echo.call_args.args[0]
     assert "authorized_keys" in echo.call_args.args[0]
+
+
+def test_each_node_owns_a_floating_ip() -> None:
+    """The md5 rule can give one node two floating IPs and another none."""
+    nodes = ["10.0.0.1", "10.0.0.2"]
+    floating = ["10.0.0.7", "10.0.0.8", "10.0.0.9"]
+    data = ci.build_config(nodes, floating, [("rgw:7480", False)], "/c.pem", [], [])
+    assert [v["owner"] for v in data["vips"]] == [*nodes, nodes[0]]
+
+
+def test_ssh_warning_is_not_an_install_path() -> None:
+    """First contact: ssh prints "Permanently added" after the probe output (lab, 0.6.4)."""
+    warning = "Warning: Permanently added '10.0.0.12' (ED25519) to the list of known hosts.\n"
+    out = f"id\n---\n2: eth0    inet 10.0.0.12/24\n---\n---\n{warning}"
+    assert ci.parse_probe("10.0.0.12", 0, out).install_path == ""
+    out = out.replace(warning, f"/opt/herr-ober\n{warning}")
+    assert ci.parse_probe("10.0.0.12", 0, out).install_path == "/opt/herr-ober"
 
 
 def test_unreachable_backend_is_an_error() -> None:

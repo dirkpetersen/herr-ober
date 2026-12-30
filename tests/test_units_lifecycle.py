@@ -192,7 +192,9 @@ def test_exabgp_upgrade_uses_python_m_pip_and_pin(temp_dir: Path) -> None:
     with patch.object(up, "run_command") as run:
         up._upgrade_exabgp(config)
     python = str(temp_dir / "venv/bin/python")
-    run.assert_called_once_with([python, "-m", "pip", "install", "--upgrade", bs.EXABGP_SPEC])
+    run.assert_called_once_with(
+        [python, "-m", "pip", "install", "--upgrade", bs.EXABGP_SPEC], timeout=600
+    )
 
 
 def test_upgrade_rerenders_units_and_reenables_ha_unit(temp_dir: Path) -> None:

@@ -33,6 +33,8 @@ def _normalize_ip(value: str) -> str:
 
     Cached: client IPs repeat heavily, and this runs once per log line.
     """
+    if "%" in value:  # ipaddress accepts any text as IPv6 scope ID, also "%;<haproxy command>"
+        raise ValueError("scoped address")
     return str(ipaddress.ip_address(value))
 
 
